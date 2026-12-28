@@ -10,7 +10,7 @@ DIR="$DEST/plugin"
 node --check "$HERE/plugin/server/launcher.mjs"
 node --check "$HERE/plugin/server/bridge.mjs"
 mkdir -p "$DEST/backups"
-BACKUP=$(mktemp -d "$DEST/backups/v0.1.6-upgrade.XXXXXX")
+BACKUP=$(mktemp -d "$DEST/backups/v0.1.7-upgrade.XXXXXX")
 mkdir "$BACKUP/server"
 FILES='server/launcher.mjs server/bridge.mjs index.server.ts package.json package-lock.json'
 for file in $FILES; do cp -p "$DIR/$file" "$BACKUP/$file"; done

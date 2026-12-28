@@ -1,4 +1,4 @@
-# Paseo–Tern Bridge v0.1.6
+# Paseo–Tern Bridge v0.1.7
 
 A local integration for Tern 1.0.4 and Paseo 0.22.4. No fork or system
 modifications required. Keeps your actual Paseo daemon and phone sessions.
@@ -79,7 +79,9 @@ Default: focus an existing connected project pane; otherwise reuse the last work
   or use `--browser` for persistent ordinary browsing.
 - `paseo-tern --browser`: a persistent ordinary browser block in the dedicated
   `paseo-tern-compact` website-data profile, with the toolbar hidden by the
-  bundled Tern style plugin. This avoids the TSP preview's 30-second idle
+  bundled Tern style plugin. A slim native pane header retains the title,
+  picture-in-picture, zoom and close controls even when Tern's pane headers
+  are set to Never. This avoids the TSP preview's 30-second idle
   shutdown and preserves that profile's site data. Other browser profiles
   keep their toolbars. Use Tern's command palette **Toggle Paseo compact
   toolbar** to reveal navigation, login controls, or the current address.

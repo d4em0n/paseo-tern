@@ -3,3 +3,12 @@
 .kit-web:has(.kit-web-chip[title="Website data: paseo-tern-compact"]) > .kit-web-bar {
   display: none !important;
 }
+
+/* The address bar normally contains the close control. Restore the native
+   pane header only where it would have been hidden by Tern's preference. */
+:where(.tn-pane.web:has(.kit-web-chip[title="Website data: paseo-tern-compact"]):not(.headed)) > .tn-head {
+  display: flex !important;
+  height: 24px !important;
+  min-height: 24px !important;
+  padding: 0 4px !important;
+}

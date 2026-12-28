@@ -83,7 +83,8 @@ export function compactOriginRule(value,{interfaces}={}) {
  const u=localPaseoUrl(value,{baseOnly:true,interfaces});
  if(!isTailscaleAddress(u.hostname))return null;
  if(!/^[0-9a-fA-F:.\[\]]+$/.test(u.host))throw Error("Invalid compact browser authority");
- return `:where(.tn-pane.web:has(.tn-cwd[title="${u.host}"])) .kit-web > .kit-web-bar { display:none !important; }`;
+ const scope=`.tn-pane.web:has(.tn-cwd[title="${u.host}"])`;
+ return `:where(${scope}) .kit-web > .kit-web-bar { display:none !important; } :where(${scope}:not(.headed)) > .tn-head { display:flex !important; height:24px !important; min-height:24px !important; padding:0 4px !important; }`;
 }
 export async function registerCompactOrigin(base,pluginDirectory,{interfaces}={}) {
  const rule=compactOriginRule(base,{interfaces});

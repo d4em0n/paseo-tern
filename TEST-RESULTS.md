@@ -1,5 +1,10 @@
 # Verification
 
+## v0.1.7 retain the native close controls
+
+- Native Tern 1.0.4 headless layout with pane headers set to Never: the origin-scoped compact browser has a 24 px native pane header (title, picture-in-picture, zoom and close), 0 px address toolbar, and no overlap with the page. An unrelated browser retained its normal 40 px toolbar and no forced header. The palette toggle revealed the full toolbar and removed the forced header; toggling back restored the compact header. Clicking the restored native close button closed only the designated browser pane after the animation settled.
+- 39 Node.js tests and TypeScript checking passed. Windows viewer rendering has not yet been independently verified.
+
 ## v0.1.6 Windows remote browser styling fallback
 
 - On the reported Windows viewer, the profile chip is absent. The native renderer exposes browser addresses as input values, not selector-visible CSS attributes. The Linux VM reproduced that distinction: `:has(.kit-web-url)` matches but `[value*=srv_]` does not; text-matching pseudo-classes are unsupported. The pane header retains the browser authority as `.tn-cwd[title]` even in Pane Headers: Never.

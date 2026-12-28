@@ -34,7 +34,8 @@ test("local Tailscale literals and loopback accepted with custom ports",()=>{
 });
 test("origin selector is scoped to verified Tailscale authority, not all browsers or loopback",()=>{
  const rule=compactOriginRule("http://100.64.0.123:9876",{interfaces});
- assert.equal(rule, ':where(.tn-pane.web:has(.tn-cwd[title="100.64.0.123:9876"])) .kit-web > .kit-web-bar { display:none !important; }');
+ assert.ok(rule.includes(':where(.tn-pane.web:has(.tn-cwd[title="100.64.0.123:9876"])) .kit-web > .kit-web-bar { display:none !important; }'));
+ assert.ok(rule.includes(':where(.tn-pane.web:has(.tn-cwd[title="100.64.0.123:9876"]):not(.headed)) > .tn-head { display:flex !important; height:24px !important;'));
  assert.equal(compactOriginRule("http://127.0.0.1:6767",{interfaces}),null);
  assert.throws(()=>compactOriginRule("http://100.64.0.124:9876",{interfaces}),/Use a localhost/);
 });

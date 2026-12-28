@@ -12,6 +12,9 @@ tern.command({
 .kit-web:has(.kit-web-chip[title="Website data: paseo-tern-compact"]) > .kit-web-bar {
   display: flex !important;
 }
+.tn-pane.web:not(.headed) > .tn-head {
+  display: none !important;
+}
 ]] else "")
     end,
 })
