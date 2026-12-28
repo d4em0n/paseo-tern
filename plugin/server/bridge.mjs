@@ -179,7 +179,7 @@ export function connectionFromInventory(b, inv) {
       return {...details,connected:false,status:"disconnected",reason:"Paseo TSP program stopped, hibernated, or pane was reused"};
     return {...details,connected:true,status:"connected",webviewLive:"unknown",reason:"Paseo TSP process is present; its WebView may suspend when unfocused"};
   }
-  if(b.mode==="browser"){
+  if(b.mode==="browser"||b.mode==="persistent"){
     try {
       const expected=new URL(b.url), current=new URL(p.browser);
       const match=current.pathname.match(/\/workspace\/([^/]+)/);
@@ -207,7 +207,7 @@ export async function scope(b,agentCwd,signal) {
   const {entries,unavailable}=inv;
   const connection=connectionFromInventory(b,inv);
   for(const e of entries) e.related=inside(root,await canonical(e.block.cwd));
-  const anchor=[b.surfacePane,b.anchorPane].filter(idOk).map(id=>entries.find(e=>e.block.id===id&&(e.related||(id===b.surfacePane&&b.mode==="browser"&&connection.connected)))).find(Boolean)||null;
+  const anchor=[b.surfacePane,b.anchorPane].filter(idOk).map(id=>entries.find(e=>e.block.id===id&&(e.related||(id===b.surfacePane&&(b.mode==="browser"||b.mode==="persistent")&&connection.connected)))).find(Boolean)||null;
   const neighbors=anchor?entries.filter(e=>e.tab===anchor.tab&&e.session===anchor.session&&e.window===anchor.window):[];
   // Same-tab context can include non-project panes; metadata is visible, but unrelated
   // terminals/files cannot be read or controlled. Browser blocks in that tab are user-visible.

@@ -188,10 +188,10 @@ test("project compact attachment disconnects for every workspace when its pane c
    }
  }finally{Object.assign(fixture,original);await writeFile(process.env.TEST_TERN_FIXTURE,JSON.stringify(original));}
 });
-test("project browser route can change workspaces without disconnecting, but external navigation disconnects",async()=>{
+test("persistent compact browser can change workspaces without disconnecting, but external navigation disconnects",async()=>{
  const original=structuredClone(fixture);
  const url="http://127.0.0.1:6767/h/srv_demo/workspace/wks_first";
- const live={...b,version:2,serverId:"srv_demo",projectId:"prj_demo",workspaceId:"wks_first",mode:"browser",surfacePane:17,url};
+ const live={...b,version:2,serverId:"srv_demo",projectId:"prj_demo",workspaceId:"wks_first",mode:"persistent",surfacePane:17,url};
  await saveProjectBinding(live);
  const block=p(17,"",{browser:url,live:false});
  fixture[""].sessions[0].tabs[0].blocks.push(block);

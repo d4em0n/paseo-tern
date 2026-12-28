@@ -30,3 +30,10 @@ exec node "$HOME/.local/share/paseo-tern/plugin/server/launcher.mjs" "$@"
 EOF
 chmod 755 "$BIN/paseo-tern"
 printf '\nInstalled launcher. To enable agent tools, review source and run (after enabling plugins in Paseo Settings):\n  paseo plugin install "%s/plugin" --id paseo-tern-bridge\n  paseo plugin ls\n\nThen add %s to PATH if needed and run paseo-tern from a Tern shell.\n' "$DEST" "$BIN"
+
+# Native Tern style plugin for the opt-in persistent compact mode.
+if command -v tern >/dev/null && tern plugin install "$HERE/tern-compact" --force; then
+  printf '%s\n' 'Persistent compact mode installed: paseo-tern --persistent'
+else
+  printf '%s\n' 'Could not install the optional Tern style plugin. Retry: tern plugin install ./tern-compact --force' >&2
+fi

@@ -186,4 +186,18 @@ test("default creates one new workspace when duplicates exist and no last select
  const {stdout}=await run("--compact");
  assert.match(stdout,/opened wks_new/);
 });
+test("persistent compact launches a normal browser with the reserved profile",async()=>{
+ const {stdout}=await run("--persistent","--workspace","wks_original");
+ assert.match(stdout,/Attached project .*persistent.*wks_original/);
+ const all=(await readFile(calls,"utf8")).trim().split("\n").map(JSON.parse);
+ const op=JSON.parse(all.findLast(x=>x[0]==="browser")[1]);
+ assert.equal(op.op,"open");
+ assert.equal(op.profile,"paseo-tern-compact");
+ assert.equal(op.how,"beside");
+ assert.equal(op.url,env.PASEO_TERN_BASE+"/h/srv_demo/workspace/wks_original");
+ const ordinary=await run("--browser","--workspace","wks_original");
+ assert.match(ordinary.stdout,/Attached project .*browser.*wks_original/);
+ const latest=(await readFile(calls,"utf8")).trim().split("\n").map(JSON.parse).findLast(x=>x[0]==="browser");
+ assert.equal(JSON.parse(latest[1]).profile,null);
+});
 test.after(()=>rm(root,{recursive:true,force:true}));

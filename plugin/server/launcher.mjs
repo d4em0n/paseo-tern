@@ -10,9 +10,10 @@ import { command, parseCommand, canonical, inside, readBinding, readProjectBindi
 
 const self=fileURLToPath(import.meta.url);
 function usage() {
- console.log(`Usage: paseo-tern [--browser|--compact|--bind-only] [--workspace ID|--new|--choose] [--home PATH] [--base URL] [--print-url]
+ console.log(`Usage: paseo-tern [--browser|--compact|--persistent|--bind-only] [--workspace ID|--new|--choose] [--home PATH] [--base URL] [--print-url]
 --compact (default): native address-free TSP surface, idle preview lifecycle.
 --browser: ordinary persistent Tern browser block, with standard toolbar.
+--persistent: ordinary persistent browser block in the dedicated compact Paseo profile.
 --bind-only: bind the originating Tern pane without opening a view.
 --workspace ID: open an explicit workspace.
 --new: create a fresh workspace in the current project folder.
@@ -179,6 +180,7 @@ async function main(argv) {
    if(["-h","--help"].includes(opt)){usage();return;}
    if(opt==="--browser") mode="browser";
    else if(opt==="--compact")mode="compact";
+   else if(opt==="--persistent"||opt==="--persistent-compact")mode="persistent";
    else if(opt==="--bind-only")mode="bind-only";
    else if(opt==="--print-url")print=true;
    else if(opt==="--new")createNew=true;
@@ -269,7 +271,7 @@ async function main(argv) {
    if(Number.isSafeInteger(result.block))b.surfacePane=result.block;
    else throw Error("Tern returned no block ID; check the new pane before retrying");
  }else{
-   const result=await tern(b,["browser",JSON.stringify({op:"open",owner:b.anchorPane,url,how:"beside",profile:null})],{json:true,timeout:45000});
+   const result=await tern(b,["browser",JSON.stringify({op:"open",owner:b.anchorPane,url,how:"beside",profile:mode==="persistent"?"paseo-tern-compact":null})],{json:true,timeout:45000});
    const id=result.ok?.block??result.block;
    if(Number.isSafeInteger(id)) b.surfacePane=id;
    else throw Error("Tern returned no browser block ID; check the new pane before retrying");

@@ -1,9 +1,9 @@
-# Paseo–Tern Bridge v0.1.2
+# Paseo–Tern Bridge v0.1.3
 
 A local integration for Tern 1.0.4 and Paseo 0.22.4. No fork or system
 modifications required. Keeps your actual Paseo daemon and phone sessions.
 
-## Upgrade from v0.1.0 or v0.1.1
+## Upgrade from v0.1.0–v0.1.2
 
 Close the old Paseo pane and wait for active agent turns to finish. Extract this archive, run `./upgrade.sh` from the extracted directory, then `paseo plugin reload paseo-tern-bridge`. The upgrade backs up the launcher and plugin source and preserves dependencies, agent sessions and existing bindings. No daemon restart is needed. Open `paseo-tern` once per project folder.
 
@@ -58,7 +58,7 @@ The launcher attaches the canonical project checkout folder to the local Paseo d
 
 Default: focus an existing connected project pane; otherwise reuse the last workspace launched through the bridge (or the sole matching workspace), or create a new local workspace in the project if no prior choice exists. The project ID is passed to creation when its registered folder matches. Use `--new` to explicitly create a workspace or `--choose` to show the numbered picker. `--workspace ID` overrides both. Closing the attached pane or Ctrl+C disconnects all workspaces in that project folder; re-run to reconnect. Other project attachments remain separate.
 
-**Two UI modes:**
+**Three UI modes:**
 
 - `paseo-tern --compact` (default): real Paseo UI inside an address-bar-free
   TSP WebView. Closing the surface leaves the daemon and agents alone.
@@ -67,7 +67,16 @@ Default: focus an existing connected project pane; otherwise reuse the last work
   in a fresh private WebView; select your existing workspace in the sidebar.
 - `paseo-tern --browser`: standard live Tern browser split, with the address
   bar, ordinary browser storage and without the TSP preview's idle rule.
-  Recommended for long-running streams today. The launcher remembers its pane.
+  Recommended for long-running streams with visible navigation. The launcher remembers its pane.
+- `paseo-tern --persistent`: an ordinary live browser block in a dedicated
+  `paseo-tern-compact` website-data profile, with the toolbar hidden by the
+  bundled Tern style plugin. This avoids the TSP preview's 30-second idle
+  shutdown and preserves that profile's site data. Other browser profiles
+  keep their toolbars. Use Tern’s command palette **Toggle Paseo compact
+  toolbar** to reveal navigation, login controls, or the current address.
+  If the optional Tern plugin installation was unavailable, install it with
+  `tern plugin install ./tern-compact --force` from the repository and retry.
+  The profile is selected automatically; no Tern settings edits are needed.
 - `paseo-tern --bind-only`: bind from a Tern shell without opening a UI.
 - `paseo-tern --print-url`: resolves or creates the workspace, but opens no
   pane and writes no binding.
@@ -124,8 +133,7 @@ expose arbitrary browser JS or arbitrary terminal input into existing panes.
 
 The TSP wrapper itself is not an ordinary browser block in the Tern CLI;
 browser tools address regular browser panes only. Keep Paseo as the agent
-orchestrator and the wrapper as a view. Use `--browser` if you need uninterrupted
-live rendering until Tern supports persistent TSP web nodes.
+orchestrator and the wrapper as a view. Use `--persistent` for the same compact appearance with a regular browser, or `--browser` for visible navigation.
 
 ## What was verified
 

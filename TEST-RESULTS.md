@@ -1,5 +1,13 @@
 # Verification
 
+## v0.1.3 persistent compact mode
+
+- 34 Node.js tests and TypeScript checks pass. The launcher uses the regular browser operation with a dedicated website-data profile, and the two other UI modes remain available.
+- Native Tern 1.0.4 (Linux/WebKit): the dedicated profile selector collapsed the 40 px navigation bar to zero and grew the native page by 40 px. Two other open profiles retained their normal toolbars. The palette command revealed and hid the toolbar again.
+- A synthetic WebSocket heartbeat continued on the same connection for the full 45-second test while the neighboring terminal held focus (ack 35 through ack 80). It did not use the TSP preview.
+- Real Paseo 0.22.4 bundled UI loaded inside the native browser using the reserved profile without a visible browser toolbar. The existing first-load workspace hydration redirect to the New workspace page can still occur. No actual model inference was performed.
+- Profile registration is not required: opening the normal browser with a previously unused explicit profile name produced the matching Website data chip. No Tern settings file is edited by the bridge.
+
 ## v0.1.2
 
 - 33 Node.js tests pass, covering project-folder attachment, independent workspace
