@@ -4,7 +4,7 @@ import { homedir, networkInterfaces, tmpdir } from "node:os";
 import { isIP } from "node:net";
 import { createHash, randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
-import { realpath, readFile, access, stat, mkdir, writeFile, rename, rm, mkdtemp } from "node:fs/promises";
+import { realpath, readFile, access, stat, mkdir, writeFile, rename, rm, mkdtemp, lstat, appendFile } from "node:fs/promises";
 import { rmSync } from "node:fs";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { command, parseCommand, canonical, inside, readBinding, readProjectBinding, saveProjectBinding, connectionFromInventory, tern, inventory } from "./bridge.mjs";
@@ -74,6 +74,48 @@ export function configuredPaseoBases(listen,{interfaces}={}) {
  const unique=[...new Set(candidates)].sort((a,b)=>Number(isTailscaleAddress(new URL(b).hostname))-Number(isTailscaleAddress(new URL(a).hostname)));
  if(unique.length===0) throw Error("No locally reachable HTTP address in daemon.listen; specify --base URL");
  return unique;
+}
+// Windows does not render a profile chip. Tern's native pane header
+// still carries the actual browser authority in .tn-cwd[title] even when
+// headers are hidden. Scope the fallback to a verified Tailscale origin
+// (loopback authorities can belong to different remote hosts).
+export function compactOriginRule(value,{interfaces}={}) {
+ const u=localPaseoUrl(value,{baseOnly:true,interfaces});
+ if(!isTailscaleAddress(u.hostname))return null;
+ if(!/^[0-9a-fA-F:.\[\]]+$/.test(u.host))throw Error("Invalid compact browser authority");
+ return `:where(.tn-pane.web:has(.tn-cwd[title="${u.host}"])) .kit-web > .kit-web-bar { display:none !important; }`;
+}
+export async function registerCompactOrigin(base,pluginDirectory,{interfaces}={}) {
+ const rule=compactOriginRule(base,{interfaces});
+ if(!rule)return false;
+ if(!path.isAbsolute(pluginDirectory))throw Error("Invalid Tern plugins directory");
+ const dir=path.join(pluginDirectory,"paseo-tern-compact");
+ const file=path.join(dir,"origins.css");
+ // Only append to the generated file supplied by our installed plugin.
+ const info=await lstat(dir);
+ if(!info.isDirectory()||info.isSymbolicLink())throw Error("Compact style plugin is not an installed directory");
+ const manifest=await readFile(path.join(dir,"plugin.toml"),"utf8");
+ if(!/^id\s*=\s*"paseo-tern-compact"\s*$/m.test(manifest)||!/^styles\s*=.*"origins.css"/m.test(manifest))throw Error("Upgrade the Tern compact style plugin first");
+ const st=await lstat(file);
+ if(!st.isFile()||st.isSymbolicLink()||st.size>64*1024)throw Error("Invalid generated compact stylesheet");
+ const current=await readFile(file,"utf8");
+ if(current.split(/\r?\n/).includes(rule))return false;
+ // Append one complete rule. Concurrent openings can only add harmless
+ // duplicates, never truncate the entries for other Paseo origins.
+ await appendFile(file,"\n"+rule+"\n",{encoding:"utf8",flag:"a"});
+ return true;
+}
+async function ensureCompactOrigin(b,base) {
+ try{
+   if(!compactOriginRule(base))return;
+   const {dir}=await tern(b,["plugin","dir","--json"],{json:true,timeout:5000});
+   if(await registerCompactOrigin(base,dir)){
+     // Remote Ready plugin manifest CSS is propagated to attached viewers.
+     await tern(b,["plugin","reload","paseo-tern-compact"],{timeout:10000});
+   }
+ }catch(e){
+   console.error("paseo-tern: could not register Paseo origin for compact browser styling:",e.message,"(the browser will still open)");
+ }
 }
 async function readDaemonListen(home) {
  try {return JSON.parse(await readFile(path.join(home,"config.json"),"utf8")).daemon?.listen;}
@@ -286,6 +328,7 @@ async function main(argv) {
    inv=await inventory(b);
    const originEntry=inv.entries.find(e=>e.block.id===origin&&e.window===b.window);
    if(!originEntry)throw Error("Origin pane not found in Tern inspection");
+   if(mode==="browser")await ensureCompactOrigin(b,base);
    old=await readProjectBinding(serverId,root);
    // Migrate a verified old launcher pane without opening a duplicate.
    if(!old&&workspace)old=await readBinding(workspace.workspaceId);

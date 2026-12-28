@@ -1,4 +1,4 @@
-# Paseo–Tern Bridge v0.1.5
+# Paseo–Tern Bridge v0.1.6
 
 A local integration for Tern 1.0.4 and Paseo 0.22.4. No fork or system
 modifications required. Keeps your actual Paseo daemon and phone sessions.
@@ -86,6 +86,15 @@ Default: focus an existing connected project pane; otherwise reuse the last work
   If the optional Tern plugin installation was unavailable, install it with
   `tern plugin install ./tern-compact --force` from the repository and retry.
   The profile is selected automatically; no Tern settings edits are needed.
+  Windows has no website-data profile chip. On a verified Tailscale Paseo
+  endpoint, the launcher adds a private generated CSS rule to the installed
+  style plugin, matching the browser's exact host and port in its native pane
+  header. Remote manifest CSS travels to the Windows viewer. The rule also
+  applies to other browser blocks pointed at that same Paseo origin, not
+  unrelated websites. Loopback-only uses the original profile selector to
+  avoid matching unrelated remote hosts with the same loopback address.
+  If desired, install the style plugin on the viewer for its local palette
+  toggle: `tern plugin install github.com/d4em0n/paseo-tern/tern-compact --force`.
 - `paseo-tern --bind-only`: bind from a Tern shell without opening a UI.
 - `paseo-tern --print-url`: resolves or creates the workspace, but opens no
   pane and writes no binding.

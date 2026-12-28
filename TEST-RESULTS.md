@@ -1,5 +1,11 @@
 # Verification
 
+## v0.1.6 Windows remote browser styling fallback
+
+- On the reported Windows viewer, the profile chip is absent. The native renderer exposes browser addresses as input values, not selector-visible CSS attributes. The Linux VM reproduced that distinction: `:has(.kit-web-url)` matches but `[value*=srv_]` does not; text-matching pseudo-classes are unsupported. The pane header retains the browser authority as `.tn-cwd[title]` even in Pane Headers: Never.
+- Tern 1.0.4 headless native layout, generated host rule and actual style plugin: compact bar height 0 px for the designated synthetic Tailscale authority; two unrelated bars retained their 40 px height. The toggle restored all three, switching to workspace B at the same authority kept the designated bar hidden, and reporting an unrelated origin made it visible again. No profile chip was needed by the tested selector. Windows rendering remains to be verified on the actual viewer.
+- 39 Node.js tests and TypeScript checks passed, including idempotent origin registration, valid local Tailscale-only scope, and launcher-driven registration in the fake CLI entry point. Generated origin rules stay in the installed plugin copy, not in source control.
+
 ## v0.1.5 route-safe compact keepalive
 
 - Native Tern 1.0.4: updating a TSP web node title, identical URL, or geometry every 5 seconds did not prevent idle; each socket closed around 29.8 seconds. Page-side hash assignment, location.replace, and history.replaceState also closed at about 29 seconds.

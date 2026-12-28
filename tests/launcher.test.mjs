@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
-import { localPaseoUrl,pickWorkspace,configuredPaseoBases,defaultWorkspace,compactWrapperHtml,compactKeepaliveEligible } from "../plugin/server/launcher.mjs";
+import { localPaseoUrl,pickWorkspace,configuredPaseoBases,defaultWorkspace,compactWrapperHtml,compactKeepaliveEligible,compactOriginRule,registerCompactOrigin } from "../plugin/server/launcher.mjs";
 
 const root=await mkdtemp("/tmp/paseo-launcher-test-"), cwd=path.join(root,"project"), state=path.join(root,"state");
 await mkdir(cwd);
@@ -31,6 +31,27 @@ test("local Tailscale literals and loopback accepted with custom ports",()=>{
   ["http://[fd7a:115c:a1e0:abcd::1]:6767","[fd7a:115c:a1e0:abcd::1]:6767"],
  ])assert.equal(localPaseoUrl(url,{baseOnly:true,interfaces}).host,host);
  assert.equal(localPaseoUrl("http://100.64.0.123:6767/h/srv_demo/workspace/wks_second",{interfaces}).pathname,"/h/srv_demo/workspace/wks_second");
+});
+test("origin selector is scoped to verified Tailscale authority, not all browsers or loopback",()=>{
+ const rule=compactOriginRule("http://100.64.0.123:9876",{interfaces});
+ assert.equal(rule, ':where(.tn-pane.web:has(.tn-cwd[title="100.64.0.123:9876"])) .kit-web > .kit-web-bar { display:none !important; }');
+ assert.equal(compactOriginRule("http://127.0.0.1:6767",{interfaces}),null);
+ assert.throws(()=>compactOriginRule("http://100.64.0.124:9876",{interfaces}),/Use a localhost/);
+});
+const installedTernPlugins=path.join(root,"tern-plugins");
+const installedStyle=path.join(installedTernPlugins,"paseo-tern-compact");
+await mkdir(installedStyle,{recursive:true});
+await writeFile(path.join(installedStyle,"plugin.toml"),'id = "paseo-tern-compact"\nstyles = ["compact.css", "origins.css"]\n');
+await writeFile(path.join(installedStyle,"origins.css"),"/* generated */\n");
+test("origin stylesheet registration is idempotent and preserves prior rules",async()=>{
+ const base="http://100.64.0.123:9876";
+ assert.equal(await registerCompactOrigin(base,installedTernPlugins,{interfaces}),true);
+ assert.equal(await registerCompactOrigin(base,installedTernPlugins,{interfaces}),false);
+ const prior=await readFile(path.join(installedStyle,"origins.css"),"utf8");
+ assert.equal(await registerCompactOrigin("http://100.64.0.123:9877",installedTernPlugins,{interfaces}),true);
+ const next=await readFile(path.join(installedStyle,"origins.css"),"utf8");
+ assert.ok(next.startsWith(prior));
+ assert.equal(next.split(compactOriginRule(base,{interfaces})).length,2);
 });
 test("compact wrapper has a stable outer document and restricted iframe origin",()=>{
  const url="http://100.64.0.123:9876/h/srv_demo/workspace/wks_original";
@@ -121,7 +142,7 @@ const fixture=path.join(root,"tern.json"), calls=path.join(root,"calls.jsonl");
 await writeFile(fixture,JSON.stringify({"":{sessions:[{id:1,tabs:[{id:10,blocks:[{id:1,cwd,live:true}]}]}],clients:[{window:"",controls:true}]}}));
 await writeFile(calls,"");
 const env={...process.env,PASEO_HOME:home,PASEO_EXE:fakePaseo,TERN_EXE:fakeTern,
- TERM_PROGRAM:"tern",TERN_PANE:"1",TERN_WINDOW_KEY:"",TEST_TERN_FIXTURE:fixture,TEST_TERN_CALLS:calls,
+ TERM_PROGRAM:"tern",TERN_PANE:"1",TERN_WINDOW_KEY:"",TEST_TERN_FIXTURE:fixture,TEST_TERN_CALLS:calls,TEST_TERN_PLUGIN_DIR:installedTernPlugins,
  PASEO_TERN_BASE:"http://100.64.0.123:9876"};
 const run=(...args)=>promisify(execFile)(process.execPath,["--import",preload,launcher,...args],{cwd,env,timeout:5000});
 test("entry point print-url with Tailscale environment origin, no pane changes",async()=>{
@@ -140,8 +161,10 @@ test("entry point falls back to configured loopback when Tailscale is unreachabl
 test("entry point opens compact and browser panes using the selected address",async()=>{
  const compact=await run("--compact","--base",env.PASEO_TERN_BASE,"--workspace","wks_original");
  assert.match(compact.stdout,/Attached project .*compact.*wks_original/);
+ await writeFile(path.join(installedStyle,"origins.css"),"/* generated */\n");
  const browser=await run("--browser","--workspace","wks_second");
  assert.match(browser.stdout,/Attached project .*browser.*wks_second/);
+ assert.ok((await readFile(path.join(installedStyle,"origins.css"),"utf8")).includes(compactOriginRule(env.PASEO_TERN_BASE,{interfaces})));
  const all=(await readFile(calls,"utf8")).trim().split("\n").map(JSON.parse);
  assert.equal(all.find(x=>x[0]==="split").at(-1),env.PASEO_TERN_BASE+"/h/srv_demo/workspace/wks_original");
  assert.ok(all.find(x=>x[0]==="split").includes("--keepalive"));

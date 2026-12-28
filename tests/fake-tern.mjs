@@ -18,5 +18,8 @@ if(args[0]==="inspect"){
 } else if(args[0]==="browser") {
  const op=JSON.parse(args[1]);
  console.log(JSON.stringify({ok:op.op==="open"?{block:88}:{url:"http://localhost:3000/",nodes:[{ref:"e1",text:"Demo"}]}}));
+} else if(args[0]==="plugin"&&args[1]==="dir"&&process.env.TEST_TERN_PLUGIN_DIR){
+ console.log(JSON.stringify({dir:process.env.TEST_TERN_PLUGIN_DIR}));
+} else if(args[0]==="plugin"&&args[1]==="reload"&&process.env.TEST_TERN_PLUGIN_DIR){console.log("reloaded");
 } else if(args[0]==="focus") {console.log("focused");}
 else{console.error("unexpected call");process.exit(2);}
