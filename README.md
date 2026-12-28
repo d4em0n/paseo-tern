@@ -1,4 +1,4 @@
-# Paseo–Tern Bridge v0.1.4
+# Paseo–Tern Bridge v0.1.5
 
 A local integration for Tern 1.0.4 and Paseo 0.22.4. No fork or system
 modifications required. Keeps your actual Paseo daemon and phone sessions.
@@ -62,9 +62,21 @@ Default: focus an existing connected project pane; otherwise reuse the last work
 
 - `paseo-tern --compact` (default): real Paseo UI inside an address-bar-free
   TSP WebView. Closing the surface leaves the daemon and agents alone.
-  The WebView currently suspends after about 30 seconds unfocused and reloads
-  when clicked. The initial deep link can redirect to the New workspace screen
-  in a fresh private WebView; select your existing workspace in the sidebar.
+  A private temporary HTML file embeds the real Paseo page and updates only
+  the outer document's fragment every 15 seconds. This keeps the native
+  preview alive without navigating the inner workspace, stealing keyboard
+  focus, or proxying requests. It is enabled for a locally assigned Tailscale
+  origin or a confirmed same-machine viewer. A remote loopback-only viewer
+  uses the original direct preview because nested loopback can reach the wrong
+  machine. Close the old compact pane and relaunch after upgrading.
+  The initial deep link can redirect to the New workspace screen in a fresh
+  private WebView; select your existing workspace in the sidebar.
+  The keepalive is experimental: iframe storage, clipboard, external links,
+  and browser history behavior can vary across viewers, and the hash pulses
+  add outer history entries. Windows remote rendering was not tested.
+  If the embedded app cannot load, close the pane and run
+  `PASEO_TERN_COMPACT_DIRECT=1 paseo-tern --compact` for the original preview,
+  or use `--browser` for persistent ordinary browsing.
 - `paseo-tern --browser`: a persistent ordinary browser block in the dedicated
   `paseo-tern-compact` website-data profile, with the toolbar hidden by the
   bundled Tern style plugin. This avoids the TSP preview's 30-second idle
@@ -78,7 +90,7 @@ Default: focus an existing connected project pane; otherwise reuse the last work
 - `paseo-tern --print-url`: resolves or creates the workspace, but opens no
   pane and writes no binding.
 - `--home PATH` selects a custom Paseo home. Normally no endpoint flags are needed. `--base URL` or `PASEO_TERN_BASE` explicitly overrides auto-detection. Only loopback and locally assigned Tailscale literals are accepted.
-- If the embedded UI needs authentication, use the existing Paseo password normally; the bridge does not bypass auth. In compact mode the ephemeral browser can still require onboarding after suspension. The persistent `--browser` mode is the fallback. The launcher now prints the selected endpoint.
+- If the embedded UI needs authentication, use the existing Paseo password normally; the bridge does not bypass auth. In compact mode the ephemeral browser can still require onboarding after suspension or if a viewer cannot use the iframe. The persistent `--browser` mode is the fallback. The launcher now prints the selected endpoint.
 
 Optional zsh function, to use the desired `paseo tern` syntax:
 

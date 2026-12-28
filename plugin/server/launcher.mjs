@@ -1,18 +1,19 @@
 #!/usr/bin/env node
 import path from "node:path";
-import { homedir, networkInterfaces } from "node:os";
+import { homedir, networkInterfaces, tmpdir } from "node:os";
 import { isIP } from "node:net";
 import { createHash, randomUUID } from "node:crypto";
 import { createInterface } from "node:readline";
-import { realpath, readFile, access, stat, mkdir, writeFile, rename, rm } from "node:fs/promises";
-import { fileURLToPath } from "node:url";
+import { realpath, readFile, access, stat, mkdir, writeFile, rename, rm, mkdtemp } from "node:fs/promises";
+import { rmSync } from "node:fs";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { command, parseCommand, canonical, inside, readBinding, readProjectBinding, saveProjectBinding, connectionFromInventory, tern, inventory } from "./bridge.mjs";
 
 const self=fileURLToPath(import.meta.url);
 const browserProfile="paseo-tern-compact";
 function usage() {
  console.log(`Usage: paseo-tern [--browser|--compact|--bind-only] [--workspace ID|--new|--choose] [--home PATH] [--base URL] [--print-url]
---compact (default): native address-free TSP surface, idle preview lifecycle.
+--compact (default): native address-free TSP surface with route-safe keepalive.
 --browser: persistent Tern browser block with Paseo-only compact styling.
 --bind-only: bind the originating Tern pane without opening a view.
 --workspace ID: open an explicit workspace.
@@ -162,21 +163,71 @@ function deepestProject(projects,cwd) {
  return projects.filter(p=>p.realPath&&inside(p.realPath,cwd))
    .sort((a,b)=>b.realPath.length-a.realPath.length)[0]||null;
 }
-function surface(url) {
+const compactPulseMs=15000;
+function escapeHtml(value) {
+ return value.replace(/[&<>"']/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+}
+// A wrapper gives the TSP node a stable document address while the real Paseo
+// app navigates inside its iframe. Pulse only the outer URL; never reset the
+// app's pathname, query, fragment, or loaded document.
+export function compactWrapperHtml(value, {interfaces}={}) {
+ const url=localPaseoUrl(value,{interfaces});
+ const origin=escapeHtml(url.origin);
+ return `<!doctype html>
+<html><head><meta charset="utf-8"><meta name="referrer" content="no-referrer">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; frame-src ${origin}; base-uri 'none'; form-action 'none'">
+<title>Paseo</title><style>html,body,iframe{width:100%;height:100%;margin:0;border:0;display:block;overflow:hidden}</style>
+</head><body><iframe title="Paseo" src="${escapeHtml(url.href)}" referrerpolicy="no-referrer" sandbox="allow-scripts allow-same-origin allow-forms allow-downloads allow-popups allow-popups-to-escape-sandbox allow-modals"></iframe></body></html>`;
+}
+export async function compactKeepaliveEligible(url,{direct=false,localViewer=async()=>false,interfaces}={}) {
+ const u=localPaseoUrl(url,{interfaces});
+ // An iframe's absolute loopback URL reaches the viewer, not necessarily the
+ // remote daemon. Only wrap it if a same-machine GUI can be confirmed.
+ if(direct)return false;
+ if(isTailscaleAddress(u.hostname))return true;
+ try{return await localViewer()===true;}catch{return false;}
+}
+async function surface(url,keepalive=false) {
  if(process.env.TERM_PROGRAM!=="tern"||!process.stdout.isTTY) throw Error("TSP must run inside a Tern pane");
  localPaseoUrl(url);
  const sid="paseo";
  const send=(verb,body)=>process.stdout.write("\x1b_tsp;"+verb+";"+JSON.stringify(body)+"\x1b\\");
+ let dir, viewUrl=url, timer, stopped=false;
+ const clean=()=>{if(dir){try{rmSync(dir,{recursive:true,force:true});}catch{}dir=undefined;}};
+ const stop=()=>{if(stopped)return;stopped=true;clearInterval(timer);send("x",{id:sid,keep:false});clean();process.exitCode=0;};
+ process.once("exit",clean);
+ process.on("SIGINT",stop);process.on("SIGTERM",stop);process.on("SIGHUP",stop);
+ if(keepalive){
+   try {
+     dir=await mkdtemp(path.join(tmpdir(),"paseo-tern-"));
+     if(stopped){clean();return;}
+     const file=path.join(dir,"index.html");
+     await writeFile(file,compactWrapperHtml(url),{mode:0o600,flag:"wx"});
+     if(stopped){clean();return;}
+     viewUrl=pathToFileURL(file).href;
+   } catch(e) {
+     clean();
+     if(stopped)return;
+     console.error("paseo-tern: compact keepalive unavailable; using direct TSP view:",e.message);
+     keepalive=false;
+   }
+ }
  send("o",{id:sid,mode:"screen",title:"Paseo",font:"sans",role:"paseo.web",closable:true,listen:false});
  send("s",{sf:sid,name:"chrome",css:".sf-web-cap { display:none !important; } .sf-web-box { border-radius:0px !important; }"});
- send("f",{sf:sid,s:1,ops:[["add","main",sid,null,{id:"main",k:"col",c:[{id:"paseo-web",k:"web",p:{url,title:"Paseo",w:"100%",h:"88vh"}}]}]]});
+ let seq=1,pulse=0;
+ send("f",{sf:sid,s:seq,ops:[["add","main",sid,null,{id:"main",k:"col",c:[{id:"paseo-web",k:"web",p:{url:viewUrl,title:"Paseo",w:"100%",h:"88vh"}}]}]]});
  process.stdout.write("\x1b]2;Paseo\x07");
- const timer=setInterval(()=>{},3600000);
- const stop=()=>{clearInterval(timer);send("x",{id:sid,keep:false});process.exitCode=0;};
- process.on("SIGINT",stop);process.on("SIGTERM",stop);
+ timer=setInterval(()=>{
+   if(keepalive)send("f",{sf:sid,s:++seq,ops:[["set","paseo-web",{url:viewUrl+"#pulse-"+(++pulse%2)}]]});
+ },keepalive?compactPulseMs:3600000);
 }
 async function main(argv) {
- if(argv[0]==="--surface-child") {surface(argv[1]);return;}
+ if(argv[0]==="--surface-child") {
+   if(argv.length===3&&argv[1]==="--keepalive")await surface(argv[2],true);
+   else if(argv.length===2)await surface(argv[1]);
+   else throw Error("Invalid surface child arguments");
+   return;
+ }
  let mode="compact",explicit,home=process.env.PASEO_HOME||path.join(homedir(),".paseo"),base=process.env.PASEO_TERN_BASE,print=false,createNew=false,choose=false;
  for(let i=0;i<argv.length;i++){
    const opt=argv[i];
@@ -273,7 +324,13 @@ async function main(argv) {
    console.log("Attached project "+root+" to pane "+b.anchorPane);return;
  }
  if(mode==="compact"){
-   const result=await tern(b,["split",String(b.anchorPane),"right","--cwd",root,"--json","--",process.execPath,self,"--surface-child",url],{json:true,timeout:30000});
+   const keepalive=await compactKeepaliveEligible(url,{
+     direct:process.env.PASEO_TERN_COMPACT_DIRECT==="1",
+     localViewer:async()=> (await parseCommand(b.tern,["ctl","state"],{timeout:2500})).ok===true
+   });
+   if(!keepalive&&process.env.PASEO_TERN_COMPACT_DIRECT!=="1")
+     console.error("Paseo compact: viewer-local loopback not confirmed; using direct preview. Use a reachable configured Tailscale address or --browser for persistence.");
+   const result=await tern(b,["split",String(b.anchorPane),"right","--cwd",root,"--json","--",process.execPath,self,"--surface-child",...(keepalive?["--keepalive"]:[]),url],{json:true,timeout:30000});
    if(Number.isSafeInteger(result.block))b.surfacePane=result.block;
    else throw Error("Tern returned no block ID; check the new pane before retrying");
  }else{

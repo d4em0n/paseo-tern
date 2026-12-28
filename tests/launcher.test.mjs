@@ -7,7 +7,7 @@ import { promisify } from "node:util";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import { createHash } from "node:crypto";
-import { localPaseoUrl,pickWorkspace,configuredPaseoBases,defaultWorkspace } from "../plugin/server/launcher.mjs";
+import { localPaseoUrl,pickWorkspace,configuredPaseoBases,defaultWorkspace,compactWrapperHtml,compactKeepaliveEligible } from "../plugin/server/launcher.mjs";
 
 const root=await mkdtemp("/tmp/paseo-launcher-test-"), cwd=path.join(root,"project"), state=path.join(root,"state");
 await mkdir(cwd);
@@ -31,6 +31,26 @@ test("local Tailscale literals and loopback accepted with custom ports",()=>{
   ["http://[fd7a:115c:a1e0:abcd::1]:6767","[fd7a:115c:a1e0:abcd::1]:6767"],
  ])assert.equal(localPaseoUrl(url,{baseOnly:true,interfaces}).host,host);
  assert.equal(localPaseoUrl("http://100.64.0.123:6767/h/srv_demo/workspace/wks_second",{interfaces}).pathname,"/h/srv_demo/workspace/wks_second");
+});
+test("compact wrapper has a stable outer document and restricted iframe origin",()=>{
+ const url="http://100.64.0.123:9876/h/srv_demo/workspace/wks_original";
+ const html=compactWrapperHtml(url,{interfaces});
+ assert.ok(html.includes('src="'+url+'"'));
+ assert.ok(html.includes("frame-src http://100.64.0.123:9876"));
+ assert.ok(html.includes("sandbox="));
+ assert.ok(!html.includes("allow-top-navigation"));
+ assert.ok(!html.includes("<script"));
+ for(const u of ["http://example.com","http://100.64.0.124:9876","http://foo:bar@127.0.0.1","http://127.0.0.1/?token=secret"])
+   assert.throws(()=>compactWrapperHtml(u,{interfaces}),/Use a localhost/);
+});
+test("compact keepalive uses verified local viewer or local Tailscale, never remote loopback",async()=>{
+ const loop="http://127.0.0.1:6767/h/srv_demo/workspace/wks_original";
+ const tail="http://100.64.0.123:9876/h/srv_demo/workspace/wks_original";
+ assert.equal(await compactKeepaliveEligible(loop,{interfaces}),false);
+ assert.equal(await compactKeepaliveEligible(loop,{interfaces,localViewer:async()=>true}),true);
+ assert.equal(await compactKeepaliveEligible(loop,{interfaces,localViewer:async()=>{throw Error("no window")}}),false);
+ assert.equal(await compactKeepaliveEligible(tail,{interfaces}),true);
+ assert.equal(await compactKeepaliveEligible(tail,{interfaces,direct:true}),false);
 });
 test("auto-detect the configured local Tailscale listener ahead of loopback",()=>{
  assert.deepEqual(configuredPaseoBases("127.0.0.1:6767,100.64.0.123:9876",{interfaces}),["http://100.64.0.123:9876","http://127.0.0.1:6767"]);
@@ -124,6 +144,7 @@ test("entry point opens compact and browser panes using the selected address",as
  assert.match(browser.stdout,/Attached project .*browser.*wks_second/);
  const all=(await readFile(calls,"utf8")).trim().split("\n").map(JSON.parse);
  assert.equal(all.find(x=>x[0]==="split").at(-1),env.PASEO_TERN_BASE+"/h/srv_demo/workspace/wks_original");
+ assert.ok(all.find(x=>x[0]==="split").includes("--keepalive"));
  assert.equal(JSON.parse(all.find(x=>x[0]==="browser")[1]).url,env.PASEO_TERN_BASE+"/h/srv_demo/workspace/wks_second");
  const key=createHash("sha256").update(JSON.stringify([home,serverId,cwd])).digest("hex");
  assert.equal(JSON.parse(await readFile(path.join(state,"selections",key+".json"),"utf8")).workspaceId,"wks_second");

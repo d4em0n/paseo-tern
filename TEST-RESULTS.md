@@ -1,5 +1,12 @@
 # Verification
 
+## v0.1.5 route-safe compact keepalive
+
+- Native Tern 1.0.4: updating a TSP web node title, identical URL, or geometry every 5 seconds did not prevent idle; each socket closed around 29.8 seconds. Page-side hash assignment, location.replace, and history.replaceState also closed at about 29 seconds.
+- TSP-driven URL fragments preserved the original WebSocket and document for 74 seconds without focus; query updates repeatedly reloaded. A stable file-backed outer iframe wrapper preserved the child route after an A-to-B SPA navigation, the test draft, and one WebSocket over 74 seconds. Outer fragment navigation adds joint session-history entries; in a separate history fixture, Back after the first pulse stayed at workspace B, and Forward after the next pulse also stayed at B.
+- The exact new launcher surface child loaded real Paseo 0.22.4 with an origin-restricted iframe and 15-second fragment updates. Selected workspace B and released keyboard focus. The same native WebView and daemon connection remained live for at least 97 seconds total, including 64 seconds after releasing keyboard focus with B selected.
+- 37 Node.js tests and TypeScript checks pass. Remote Windows and password-required iframe authentication have not been verified. Browser Back/Forward is not reliable with the wrapper; use workspace sidebar navigation or ordinary browser mode. For remote loopback-only hosts, retain direct TSP preview; --browser is unchanged.
+
 ## v0.1.4 mode simplification and TSP keep-alive experiment
 
 - 35 Node.js tests and TypeScript checks pass, including migrating a v0.1.3 persistent pane into the new browser mode without reopening it. Both the old alias and the documented browser mode select the dedicated compact profile; the original TSP compact mode is unchanged.
