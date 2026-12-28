@@ -9,13 +9,14 @@ DIR="$DEST/plugin"
 }
 node --check "$HERE/plugin/server/launcher.mjs"
 node --check "$HERE/plugin/server/bridge.mjs"
+node --check "$HERE/plugin/server/jobs.mjs"
 mkdir -p "$DEST/backups"
-BACKUP=$(mktemp -d "$DEST/backups/v0.1.7-upgrade.XXXXXX")
+BACKUP=$(mktemp -d "$DEST/backups/v0.1.8-upgrade.XXXXXX")
 mkdir "$BACKUP/server"
-FILES='server/launcher.mjs server/bridge.mjs index.server.ts package.json package-lock.json'
-for file in $FILES; do cp -p "$DIR/$file" "$BACKUP/$file"; done
+FILES='server/launcher.mjs server/bridge.mjs server/jobs.mjs index.server.ts package.json package-lock.json'
+for file in $FILES; do if [ -f "$DIR/$file" ]; then cp -p "$DIR/$file" "$BACKUP/$file"; fi; done
 rollback() {
-  for file in $FILES; do cp -p "$BACKUP/$file" "$DIR/$file"; done
+  for file in $FILES; do if [ -f "$BACKUP/$file" ]; then cp -p "$BACKUP/$file" "$DIR/$file"; else rm -f "$DIR/$file"; fi; done
   printf 'Upgrade failed; restored original files from %s\n' "$BACKUP" >&2
 }
 trap 'rollback' EXIT

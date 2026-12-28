@@ -1,3 +1,4 @@
+import { createJobManager } from "./jobs.mjs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
 import { readFile, writeFile, mkdir, rename, realpath, stat } from "node:fs/promises";
@@ -106,8 +107,8 @@ export function ternArgs(b,args,window=b.window) {
   arr.splice(sep<0?arr.length:sep,0,"--window",window);
   return arr;
 }
-export async function tern(b,args,{window=b.window,json=false,timeout=20000,signal}={}) {
-  const opts={env:ternEnv(b),timeout,signal};
+export async function tern(b,args,{window=b.window,json=false,timeout=20000,signal,maxBuffer}={}) {
+  const opts={env:ternEnv(b),timeout,signal,...(maxBuffer===undefined?{}:{maxBuffer})};
   const argv=ternArgs(b,args,window);
   return json ? parseCommand(b.tern,argv,opts) : command(b.tern,argv,opts);
 }
@@ -131,11 +132,20 @@ export async function inventory(b, signal) {
   const blocks=[];
   for(const {window,data} of snapshots) {
     if(!Array.isArray(data.sessions)) throw Error("Unexpected Tern inspect schema");
-    for(const s of data.sessions) for(const tab of s.tabs||[]) {
-      for(const block of tab.blocks||[]) {
-        if(!idOk(block.id)) continue;
-        blocks.push({window,session:s.id,tab:tab.id,tabName:tab.name,block});
+    for(const s of data.sessions) {
+      for(const tab of s.tabs||[]) {
+        // Count every listed block conservatively, including floating ones.
+        for(const block of tab.blocks||[]) {
+          if(!idOk(block.id)) continue;
+          blocks.push({window,session:s.id,tab:tab.id,tabName:tab.name,block});
+        }
       }
+      for(const block of s.parked||[]) {
+        if(idOk(block.id))blocks.push({window,session:s.id,tab:null,parked:true,block});
+      }
+    }
+    for(const block of data.detached||[]) {
+      if(idOk(block.id))blocks.push({window,session:null,tab:null,parked:true,block});
     }
   }
   // A session may be replicated in several windows. Prefer the originating window.
@@ -158,7 +168,7 @@ function safeUrl(value) {
 function brief(e, root) {
   const p=e.block, k=kind(p);
   return {pane:p.id,window:e.window,session:e.session,tab:e.tab,tabName:e.tabName||undefined,
-    kind:k,title:String(p.title||"").slice(0,160),cwd:e.related?p.cwd:undefined,related:e.related,
+    kind:k,parked:!!e.parked,title:String(p.title||"").slice(0,160),cwd:e.related?p.cwd:undefined,related:e.related,
     browser:k==="browser"?safeUrl(p.browser):undefined,
     file:k==="file"&&e.related?p.file:undefined,live:!!p.live,exited:p.exited??undefined,
     hibernated:!!p.hibernated,program:k==="terminal"?path.basename(p.program||""):undefined,
@@ -208,7 +218,7 @@ export async function scope(b,agentCwd,signal) {
   const connection=connectionFromInventory(b,inv);
   for(const e of entries) e.related=inside(root,await canonical(e.block.cwd));
   const anchor=[b.surfacePane,b.anchorPane].filter(idOk).map(id=>entries.find(e=>e.block.id===id&&(e.related||(id===b.surfacePane&&(b.mode==="browser"||b.mode==="persistent")&&connection.connected)))).find(Boolean)||null;
-  const neighbors=anchor?entries.filter(e=>e.tab===anchor.tab&&e.session===anchor.session&&e.window===anchor.window):[];
+  const neighbors=anchor&&anchor.tab!=null?entries.filter(e=>e.tab===anchor.tab&&e.session===anchor.session&&e.window===anchor.window):[];
   // Same-tab context can include non-project panes; metadata is visible, but unrelated
   // terminals/files cannot be read or controlled. Browser blocks in that tab are user-visible.
   const related=entries.filter(e=>e.related && !neighbors.includes(e));
@@ -225,13 +235,39 @@ function needAnchor(s) {
   if(!s.anchor) throw Error("Original Tern pane is closed or no longer in this workspace; run paseo-tern again to bind");
   return s.anchor;
 }
+const jobs=createJobManager({stateDir,inventory,tern,canonical,inside,kind,readProjectBinding,readBinding});
+export const sweepJobs=()=>jobs.sweep();
+// Serialize layout-changing requests even when different agents share a tab.
+// Inspect again after taking the lock so simultaneous launches cannot each
+// reserve the same fourth slot. Manual changes outside the bridge are not locked.
+const layoutLocks=new Map();
+async function withLayout(b,agentCwd,signal,fn) {
+  const key=JSON.stringify([b.tern,b.socket??null]);
+  const last=layoutLocks.get(key)||Promise.resolve();
+  const next=last.catch(()=>{}).then(async()=>{
+    signal?.throwIfAborted();
+    const fresh=await scope(b,agentCwd,signal);
+    if(!fresh.connection.connected&&fresh.connection.status!=="bound-only")throw Error("Tern view disconnected");
+    return fn(fresh,needAnchor(fresh));
+  });
+  layoutLocks.set(key,next);
+  try{return await next;}finally{if(layoutLocks.get(key)===next)layoutLocks.delete(key);}
+}
 export async function perform(workspaceId,agentCwd,op,input={},signal,binding) {
   if(op==="connection")return connectionStatus(workspaceId,agentCwd,signal,binding);
   const b=binding===undefined?await readBinding(workspaceId):binding;
   if(!b) throw Error("Workspace has no Tern binding. Run paseo-tern in the project first.");
+  // Archived results remain readable even after the UI pane disconnects.
+  // Still require the trusted workspace binding and its exact canonical root.
+  if(op==="wait"||(op==="read"&&input.jobId!==undefined)){
+    const root=await canonical(b.root),cwd=await canonical(agentCwd);
+    if(!root||!inside(root,cwd))throw Error("Agent directory no longer belongs to the bound workspace");
+    if(op==="wait")return jobs.wait(b,input.jobId,input.timeoutSeconds??30,signal);
+    return jobs.read(b,input.jobId,Math.min(200,Math.max(1,input.lines??80)),signal);
+  }
   const s=await scope(b,agentCwd,signal);
   if(!s.connection.connected&&s.connection.status!=="bound-only"){
-    if(op==="context")return {workspaceId,connection:s.connection,neighbors:[],related:[]};
+    if(op==="context")return {workspaceId,connection:s.connection,neighbors:[],related:[],jobs:await jobs.list(b)};
     throw Error("Paseo is not connected to the Tern view: "+s.connection.reason+". Open paseo-tern again to reconnect.");
   }
   if(op==="context") return {
@@ -239,7 +275,7 @@ export async function perform(workspaceId,agentCwd,op,input={},signal,binding) {
     neighbors:s.neighbors.slice(0,50).map(e=>brief(e,b)),
     related:s.related.slice(0,50).map(e=>brief(e,b)),
     omitted:Math.max(0,s.neighbors.length-50)+Math.max(0,s.related.length-50),
-    unavailableWindows:s.unavailable
+    unavailableWindows:s.unavailable, jobs:await jobs.list(b)
   };
   if(op==="agents") {
     const windows=[...new Set(s.allowed.filter(e=>e.related).map(e=>e.window))].slice(0,16);
@@ -260,20 +296,30 @@ export async function perform(workspaceId,agentCwd,op,input={},signal,binding) {
     return {pane:e.block.id,output:raw.split("\n").slice(-lines).join("\n").slice(-24000)};
   }
   if(op==="run") {
-    const a=needAnchor(s);
     if(typeof input.command!=="string"||!input.command.trim()||input.command.length>16000) throw Error("Invalid command");
     const cwd=await canonical(path.resolve(s.root,input.cwd||"."));
     if(!inside(s.root,cwd)||(await stat(cwd)).isDirectory()===false) throw Error("Execution directory outside workspace");
-    // Never type into an existing user terminal. Create a new visible pane.
-    const result=await tern(b,["split",String(a.block.id),input.direction==="right"?"right":"down","--cwd",cwd,"--keep-open","--json","--","/bin/sh","-lc",input.command],{window:a.window,json:true,timeout:30000,signal});
-    return {created:result,window:a.window,message:"Command started in a new pane. Query tern_context or tern_read_pane for status; do not retry an uncertain launch."};
+    // A visible pane belongs to one tracked job. The built-in harness shell
+    // remains the right tool for routine commands.
+    return withLayout(b,agentCwd,signal,(fresh,a)=>{
+      if(a.session==null)throw Error("Project anchor is detached; reattach it before launching a job");
+      const placement=a.tab==null||fresh.neighbors.length>=4||fresh.unavailable.length||input.placement==="park"
+        ?"park":input.placement==="split"?"split":"pip";
+      return jobs.start(b,a,cwd,{...input,placement},signal);
+    });
   }
   if(op==="browser_open") {
-    const a=needAnchor(s);
     const url=new URL(input.url);
     if(!["http:","https:"].includes(url.protocol)||url.username||url.password) throw Error("Only HTTP(S) URLs without credentials");
-    const res=await tern(b,["browser",JSON.stringify({op:"open",owner:a.block.id,url:url.href,how:input.direction==="down"?"below":"beside",profile:"paseo-agent"})],{window:a.window,json:true,timeout:45000,signal});
-    return {window:a.window,result:res.ok??res};
+    return withLayout(b,agentCwd,signal,async(fresh,a)=>{
+      if(a.tab==null)throw Error("Project anchor is parked; restore it before opening a browser");
+      // Native browser open defaults to PiP. Explicit splits are optional
+      // and are never requested if the tab is already full.
+      const split=input.placement==="split"&&fresh.neighbors.length<4&&!fresh.unavailable.length;
+      const res=await tern(b,["browser",JSON.stringify({op:"open",owner:a.block.id,url:url.href,
+        ...(split?{how:input.direction==="down"?"below":"beside"}:{}),profile:"paseo-agent"})],{window:a.window,json:true,timeout:45000,signal});
+      return {window:a.window,placement:split?"split":"pip",result:res.ok??res};
+    });
   }
   if(op==="browser_snapshot"||op==="browser_act") {
     const e=select(s,input.pane,input.window);

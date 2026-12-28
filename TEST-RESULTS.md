@@ -1,5 +1,10 @@
 # Verification
 
+## v0.1.8 visible job lifecycle and layout policy
+
+- 51 automated tests passed; TypeScript type checking passed. Tests cover uniquely tagged job ownership, successful exit capture-before-close, wait timeouts, preservation of failed and explicitly retained jobs, uncertain launch recovery, recycled pane IDs, capture/close failure, cross-project isolation, parked inventory, four-block overflow, remote parking failure fallback, concurrent layout requests, and PiP browser placement.
+- The actual Paseo 0.22.4 daemon loaded and reloaded the job-lifecycle plugin successfully. Tern 1.0.4 CLI help confirms the split/new-tab keep-open options and native park/PiP commands. A native Tern headless process exit produced numeric status 7. The isolated Tern daemon could not bind its Unix socket in this environment (EPERM); live CLI lifecycle and remote-viewer parking/PiP are therefore **not** independently verified. Tests exercise a deterministic fake CLI for those paths.
+
 ## v0.1.7 retain the native close controls
 
 - Native Tern 1.0.4 headless layout with pane headers set to Never: the origin-scoped compact browser has a 24 px native pane header (title, picture-in-picture, zoom and close), 0 px address toolbar, and no overlap with the page. An unrelated browser retained its normal 40 px toolbar and no forced header. The palette toggle revealed the full toolbar and removed the forced header; toggling back restored the compact header. Clicking the restored native close button closed only the designated browser pane after the animation settled.

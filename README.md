@@ -1,4 +1,4 @@
-# Paseo–Tern Bridge v0.1.7
+# Paseo–Tern Bridge v0.1.8
 
 A local integration for Tern 1.0.4 and Paseo 0.22.4. No fork or system
 modifications required. Keeps your actual Paseo daemon and phone sessions.
@@ -125,22 +125,57 @@ paseo plugin reload paseo-tern-bridge
 ```
 
 Then try: **"Use tern_context to show me the neighboring panes. Start
-`python3 -m http.server 8123` in a new Tern split and open its local URL in
-another browser pane. Don't use an existing terminal."**
+`python3 -m http.server 8123` as a visible Tern job and open its local URL in
+a picture-in-picture browser. Don't use an existing terminal."**
 
 ## Agent tools
 
-- `tern_connection_status`: checks whether the shared project pane still exists and its TSP program is running. The saved attachment survives Ctrl+C/close but reports disconnected. This reports UI attachment, not a live WebSocket. Other tools fail closed while disconnected except for an explicit `--bind-only` binding.
+- `tern_connection_status`: checks whether the shared project pane still exists and its TSP program is running. The saved attachment survives Ctrl+C/close but reports disconnected. This reports UI attachment, not a live WebSocket. Other interactive tools fail closed while disconnected except for an explicit `--bind-only` binding. Owned job results remain readable by job ID while the project binding remains.
 - `tern_context`: current tab plus matching project/worktree directories across
-  other windows; includes stable IDs, pane type, browser URL, and program.
+  other windows; includes stable IDs, pane type, browser URL, program, and recent tracked jobs.
 - `tern_agents`: workspace-scoped native Tern agent status/model; no transcripts.
-- `tern_read_pane`: capped terminal capture for a scoped project pane.
-- `tern_run`: runs a command in a new visible split, never writes into an
-  existing terminal. Returns the created pane ID.
-- `tern_browser_open`: opens a regular Tern browser block beside the bound
-  workspace in a separate named browser profile.
+- `tern_read_pane`: capped terminal capture for a scoped project pane, or
+  by explicit `jobId` for live/archived command output.
+- `tern_run`: starts a visible job, preferring picture-in-picture (PiP) and
+  parking overflow when the bound tab already has four blocks. Returns job ID,
+  pane ID, placement and status, with a short initial wait. Successful jobs are automatically
+  captured and closed. Set `keepOpen: true` only if the pane should remain.
+- `tern_wait`: wait for a recorded job ID, optionally with a timeout
+  (0–120 seconds). Returns job status, exit code and collected output.
+  A timeout never stops the program.
+- `tern_browser_open`: opens a native picture-in-picture browser by default
+  in a separate named browser profile. An explicit split is allowed only
+  below the four-block limit.
 - `tern_browser_snapshot`: DOM outline of a scoped browser block.
 - `tern_browser_act`: click/fill/press/select/scroll via a fresh snapshot ref.
+
+Use the agent's **existing shell tool** for routine commands. Tern is for
+visible builds, servers, debuggers, and other long-running work. Each new
+visible command receives a random launch tag. The plugin polls pending jobs
+every four seconds, only closes a pane if its exact tag, command hash,
+canonical directory, pane ID, daemon and successful exit still match, and
+writes a private bounded output archive before closing. Running, failed,
+hibernated, manually reused or uncertain panes are never automatically
+closed. Explicitly retained jobs stay open. If capture or close cannot be
+verified, the pane stays available and the status explains the uncertainty.
+The archive holds at most the last 200 lines / 24,000 characters per job,
+expires after seven days (pruned hourly), and is capped at 256 records.
+Legacy panes created before this release are not auto-closed.
+
+### Keep the workspace uncluttered
+
+Agent-launched jobs prefer PiP. Once a tab has four listed blocks (counting
+floating blocks conservatively), the bridge creates overflow jobs in a separate
+tab in the same session and attempts to park them in Tern's deck. This avoids
+making a fifth split. `placement: "park"` requests parking immediately;
+`placement: "split"` requests a split only when there is space. Layout requests
+from agents are serialized; manual user layout changes are not controlled.
+A remote viewer may not support host-side parking or PiP. If placement fails
+or cannot be confirmed, the job remains in its original separate tab or split,
+and the result includes a placement note. Parked jobs remain discoverable and
+are collected by exactly the same ownership-checked cleanup. Native browser
+opens prefer PiP even when the tab is full; ordinary shell commands should
+never spawn a Tern block.
 
 The agent's workspace ID and working directory come from Paseo's trusted hook and tool context, not a model argument. Membership is resolved from the daemon's SDK, and both the daemon ID and canonical checkout folder must match. Other project folders receive only the connection-status tool, which returns unbound. Related directories are canonical paths; a sibling
 such as `project-old` is not mistaken for `project`. The originating pane's

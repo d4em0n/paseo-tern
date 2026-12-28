@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {mkdtemp,mkdir,writeFile,readFile,rm,symlink} from "node:fs/promises";
 import path from "node:path";
 import {fileURLToPath} from "node:url";
-import {saveBinding,readBinding,perform,inside,scope,ternArgs,saveProjectBinding,resolveAgentBinding} from "../plugin/server/bridge.mjs";
+import {saveBinding,readBinding,perform,inside,scope,ternArgs,saveProjectBinding,resolveAgentBinding,sweepJobs} from "../plugin/server/bridge.mjs";
 import {chooseWorkspace} from "../plugin/server/launcher.mjs";
 import contribute from "../plugin/index.server.ts";
 const fake=fileURLToPath(new URL("./fake-tern.mjs",import.meta.url));
@@ -43,12 +43,146 @@ test("read related terminal in correct window, bounded lines",async()=>{
  assert.ok((await readFile(process.env.TEST_TERN_CALLS,"utf8")).includes('["capture","6","--window","2"]'));
 });
 test("new process goes to bound anchor, does not send keys to arbitrary terminal",async()=>{
- const r=await perform(b.workspaceId,root,"run",{command:"echo test",cwd:"backend"});
+ const small=structuredClone(fixture);small[""].sessions[0].tabs[0].blocks.pop();
+ await writeFile(process.env.TEST_TERN_FIXTURE,JSON.stringify(small));
+ const r=await perform(b.workspaceId,root,"run",{command:"echo test",cwd:"backend",waitSeconds:0,placement:"split"});
  assert.equal(r.created.block,77);
  const calls=(await readFile(process.env.TEST_TERN_CALLS,"utf8")).trim().split("\n").map(JSON.parse);
  const split=calls.findLast(x=>x[0]==="split");
- assert.deepEqual(split,["split","1","down","--cwd",child,"--keep-open","--json","--window","","--","/bin/sh","-lc","echo test"]);
+ assert.deepEqual(split.slice(0,-1),["split","1","down","--cwd",child,"--keep-open","--json","--window","","--","/bin/sh","-lc"]);
+ assert.equal(split.at(-1),"# paseo-tern-job:"+r.jobId+"\necho test");
+ assert.equal(r.status,"running");
+ await writeFile(process.env.TEST_TERN_FIXTURE,JSON.stringify(fixture));
  await assert.rejects(()=>perform(b.workspaceId,root,"run",{command:"pwd",cwd:"../private"}),/outside/);
+});
+async function jobFixture(fn){
+ const original=await readFile(process.env.TEST_TERN_FIXTURE,"utf8");
+ try{await fn();}finally{
+   for(const key of ["TEST_TERN_JOB_EXIT","TEST_TERN_CAPTURE_FAIL","TEST_TERN_CLOSE_NOOP","TEST_TERN_UNCERTAIN","TEST_TERN_PARK_FAIL","TEST_TERN_PIP_FAIL"])delete process.env[key];
+   await writeFile(process.env.TEST_TERN_FIXTURE,original);
+ }
+}
+async function editJobPane(pane,edit){
+ const x=JSON.parse(await readFile(process.env.TEST_TERN_FIXTURE,"utf8"));
+ for(const w of Object.values(x))for(const s of w.sessions)for(const p of [...s.tabs.flatMap(t=>t.blocks),...s.parked])if(p.id===pane)edit(p);
+ await writeFile(process.env.TEST_TERN_FIXTURE,JSON.stringify(x));
+}
+async function loggedCloses(){
+ return (await readFile(process.env.TEST_TERN_CALLS,"utf8")).trim().split("\n").filter(Boolean).map(JSON.parse).filter(a=>a[0]==="close");
+}
+test("successful visible job archives output before closing only its own exited pane",()=>jobFixture(async()=>{
+ process.env.TEST_TERN_JOB_EXIT="0";
+ const job=await perform(b.workspaceId,root,"run",{command:"echo done",waitSeconds:0});
+ assert.equal(job.status,"closed");assert.equal(job.exitCode,0);
+ assert.match(job.output,/pytest passed/);
+ assert.equal((await loggedCloses()).at(-1)[1],String(job.pane));
+ const read=await perform(b.workspaceId,root,"read",{jobId:job.jobId,lines:1});
+ assert.equal(read.output,"pytest passed");assert.equal(read.archived,true);
+ const t=await perform(b.workspaceId,root,"context");
+ assert.ok(t.neighbors.some(n=>n.pane===1));assert.ok(!t.neighbors.some(n=>n.pane===job.pane));
+ assert.ok(t.jobs.some(j=>j.jobId===job.jobId&&j.hasArchive));
+}));
+test("running job survives a wait timeout and is reclaimed later by the sweeper",()=>jobFixture(async()=>{
+ process.env.TEST_TERN_JOB_EXIT="live";
+ const job=await perform(b.workspaceId,root,"run",{command:"sleep 300",waitSeconds:0});
+ const before=(await loggedCloses()).length;
+ const wait=await perform(b.workspaceId,root,"wait",{jobId:job.jobId,timeoutSeconds:0});
+ assert.equal(wait.status,"running");assert.equal(wait.timedOut,true);
+ await sweepJobs();
+ assert.equal((await loggedCloses()).length,before);
+ await editJobPane(job.pane,p=>{p.live=false;p.exited=0});
+ await sweepJobs();
+ const done=await perform(b.workspaceId,root,"wait",{jobId:job.jobId,timeoutSeconds:0});
+ assert.equal(done.status,"closed");assert.equal(done.exitCode,0);
+ assert.equal((await loggedCloses()).at(-1)[1],String(job.pane));
+}));
+test("failures and explicitly kept successful jobs retain their panes",()=>jobFixture(async()=>{
+ const before=(await loggedCloses()).length;
+ process.env.TEST_TERN_JOB_EXIT="7";
+ const failed=await perform(b.workspaceId,root,"run",{command:"exit 7",waitSeconds:0});
+ assert.equal(failed.status,"failed");assert.equal(failed.exitCode,7);
+ process.env.TEST_TERN_JOB_EXIT="0";
+ const kept=await perform(b.workspaceId,root,"run",{command:"echo saved",waitSeconds:0,keepOpen:true});
+ assert.equal(kept.status,"kept");
+ await sweepJobs();
+ assert.equal((await loggedCloses()).length,before);
+ const context=await perform(b.workspaceId,root,"context");
+ assert.ok(context.related.some(n=>n.pane===failed.pane&&n.parked));
+ assert.ok(context.related.some(n=>n.pane===kept.pane&&n.parked));
+}));
+test("reused pane identity or hibernated/live state cannot be closed",()=>jobFixture(async()=>{
+ process.env.TEST_TERN_JOB_EXIT="live";
+ const j=await perform(b.workspaceId,root,"run",{command:"sleep 4",waitSeconds:0});
+ const before=(await loggedCloses()).length;
+ await editJobPane(j.pane,p=>{p.live=false;p.exited=0;p.hibernated=true});
+ await sweepJobs();assert.equal((await loggedCloses()).length,before);
+ await editJobPane(j.pane,p=>{p.hibernated=false;p.args=["-lc","user program"]});
+ await sweepJobs();assert.equal((await loggedCloses()).length,before);
+ const gone=await perform(b.workspaceId,root,"wait",{jobId:j.jobId,timeoutSeconds:0});
+ assert.equal(gone.status,"gone");
+}));
+test("capture failure retains successful pane until result can be saved",()=>jobFixture(async()=>{
+ process.env.TEST_TERN_JOB_EXIT="0";process.env.TEST_TERN_CAPTURE_FAIL="1";
+ const before=(await loggedCloses()).length;
+ const j=await perform(b.workspaceId,root,"run",{command:"echo done",waitSeconds:0});
+ assert.equal(j.status,"collecting");assert.equal((await loggedCloses()).length,before);
+ delete process.env.TEST_TERN_CAPTURE_FAIL;
+ const done=await perform(b.workspaceId,root,"wait",{jobId:j.jobId,timeoutSeconds:0});
+ assert.equal(done.status,"closed");assert.match(done.output,/pytest passed/);
+}));
+test("close acknowledgement without actual removal does not report a collected pane",()=>jobFixture(async()=>{
+ process.env.TEST_TERN_JOB_EXIT="0";process.env.TEST_TERN_CLOSE_NOOP="1";
+ const j=await perform(b.workspaceId,root,"run",{command:"echo kept temporarily",waitSeconds:0});
+ assert.equal(j.status,"collecting");assert.match(j.output,/pytest passed/);
+ delete process.env.TEST_TERN_CLOSE_NOOP;
+ const done=await perform(b.workspaceId,root,"wait",{jobId:j.jobId,timeoutSeconds:0});
+ assert.equal(done.status,"closed");
+}));
+test("an unconfirmed launch is recovered by its exact marker, without spawning again",()=>jobFixture(async()=>{
+ process.env.TEST_TERN_JOB_EXIT="0";process.env.TEST_TERN_UNCERTAIN="1";
+ const j=await perform(b.workspaceId,root,"run",{command:"echo done",waitSeconds:0});
+ assert.equal(j.status,"unknown");
+ delete process.env.TEST_TERN_UNCERTAIN;
+ const done=await perform(b.workspaceId,root,"wait",{jobId:j.jobId,timeoutSeconds:0});
+ assert.equal(done.status,"closed");assert.equal(done.exitCode,0);
+}));
+test("an archived job cannot be read from a different checkout binding",()=>jobFixture(async()=>{
+ process.env.TEST_TERN_JOB_EXIT="0";
+ const j=await perform(b.workspaceId,root,"run",{command:"echo done",waitSeconds:0});
+ const alien={...b,workspaceId:"wks_alien",root:unrelated,anchorPane:3};
+ await saveBinding(alien);
+ await assert.rejects(()=>perform(alien.workspaceId,unrelated,"read",{jobId:j.jobId}),/not part/);
+}));
+test("full tab parks overflow in a separate tab without creating a fifth split",()=>jobFixture(async()=>{
+ const j=await perform(b.workspaceId,root,"run",{command:"sleep 9",waitSeconds:0,placement:"split"});
+ assert.equal(j.placement,"park");
+ const t=await perform(b.workspaceId,root,"context");
+ assert.equal(t.neighbors.length,4);
+ assert.ok(t.related.some(n=>n.pane===j.pane&&n.parked));
+ const calls=(await readFile(process.env.TEST_TERN_CALLS,"utf8")).trim().split("\n").map(JSON.parse);
+ assert.deepEqual(calls.findLast(x=>x[0]==="new").slice(0,3),["new","tab","1"]);
+ assert.equal(calls.findLast(x=>x[0]==="park")[1],String(j.pane));
+ await editJobPane(j.pane,p=>{p.live=false;p.exited=0});
+ assert.equal((await perform(b.workspaceId,root,"wait",{jobId:j.jobId,timeoutSeconds:0})).status,"closed");
+}));
+test("remote viewer parking failure keeps overflow in a separate tab",()=>jobFixture(async()=>{
+ process.env.TEST_TERN_PARK_FAIL="1";
+ const j=await perform(b.workspaceId,root,"run",{command:"sleep 9",waitSeconds:0});
+ assert.equal(j.placement,"tab");assert.match(j.placementNote,/no local viewer/);
+ assert.equal((await perform(b.workspaceId,root,"context")).neighbors.length,4);
+}));
+test("PiP is preferred below cap and simultaneous launches cannot exceed four",()=>jobFixture(async()=>{
+ const small=structuredClone(fixture);small[""].sessions[0].tabs[0].blocks.pop();
+ await writeFile(process.env.TEST_TERN_FIXTURE,JSON.stringify(small));
+ const jobs=await Promise.all([1,2].map(n=>perform(b.workspaceId,root,"run",{command:"sleep "+n,waitSeconds:0})));
+ assert.deepEqual(jobs.map(j=>j.placement).sort(),["park","pip"]);
+ assert.equal((await perform(b.workspaceId,root,"context")).neighbors.length,4);
+}));
+test("browser opens PiP at cap instead of requesting a split",async()=>{
+ const r=await perform(b.workspaceId,root,"browser_open",{url:"http://localhost:8123",placement:"split"});
+ assert.equal(r.placement,"pip");
+ const calls=(await readFile(process.env.TEST_TERN_CALLS,"utf8")).trim().split("\n").map(JSON.parse);
+ assert.equal(JSON.parse(calls.findLast(x=>x[0]==="browser")[1]).how,undefined);
 });
 test("browser access only explicit scoped browser, no file URLs",async()=>{
  const r=await perform(b.workspaceId,root,"browser_snapshot",{pane:4});
@@ -130,7 +264,7 @@ test("actual Paseo plugin SDK hook attaches tools only for bound workspace",asyn
  let hook;contribute({addHook(name,handler){assert.equal(name,"agent.open.before");hook=handler;}});
  const req={workspaceId:b.workspaceId,cwd:root,purpose:"interactive",background:false,tools:[],capabilities:{tools:true,disabledTools:[],appendSystemPrompt:true,mcpServers:true}};
  const out=await hook({request:req});
- assert.equal(out.tools.length,8); assert.ok(out.appendSystemPrompt.length);
+ assert.equal(out.tools.length,9); assert.ok(out.appendSystemPrompt.length);
  const ctx={agent:{workspaceId:b.workspaceId,cwd:root},signal:new AbortController().signal};
  const result=await out.tools.find(x=>x.name==="tern_context").execute({},ctx);
  assert.equal(result.structuredContent.anchor.pane,1);
@@ -154,7 +288,7 @@ test("new workspaces in the same project folder inherit the project tools",async
  const req={workspaceId:"wks_new_chat",cwd:root,purpose:"interactive",background:false,tools:[],capabilities:{tools:true,disabledTools:[],appendSystemPrompt:true,mcpServers:true}};
  const paseo=sdkFor("wks_new_chat");
  const out=await hook({request:req},{paseo});
- assert.equal(out.tools.length,8);
+ assert.equal(out.tools.length,9);
  const actual=await out.tools.find(x=>x.name==="tern_context").execute({},{agent:{workspaceId:"wks_new_chat",cwd:root},paseo,signal:new AbortController().signal});
  assert.equal(actual.structuredContent.workspaceId,"wks_new_chat");
  assert.equal(actual.structuredContent.connection.attachment,"project");
