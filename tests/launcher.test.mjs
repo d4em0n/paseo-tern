@@ -186,18 +186,32 @@ test("default creates one new workspace when duplicates exist and no last select
  const {stdout}=await run("--compact");
  assert.match(stdout,/opened wks_new/);
 });
-test("persistent compact launches a normal browser with the reserved profile",async()=>{
- const {stdout}=await run("--persistent","--workspace","wks_original");
- assert.match(stdout,/Attached project .*persistent.*wks_original/);
+test("browser mode launches a persistent compact browser with the reserved profile",async()=>{
+ const {stdout}=await run("--browser","--workspace","wks_original");
+ assert.match(stdout,/Attached project .*browser.*wks_original/);
  const all=(await readFile(calls,"utf8")).trim().split("\n").map(JSON.parse);
  const op=JSON.parse(all.findLast(x=>x[0]==="browser")[1]);
  assert.equal(op.op,"open");
  assert.equal(op.profile,"paseo-tern-compact");
  assert.equal(op.how,"beside");
  assert.equal(op.url,env.PASEO_TERN_BASE+"/h/srv_demo/workspace/wks_original");
- const ordinary=await run("--browser","--workspace","wks_original");
- assert.match(ordinary.stdout,/Attached project .*browser.*wks_original/);
+ const alias=await run("--persistent","--workspace","wks_original");
+ assert.match(alias.stdout,/Attached project .*browser.*wks_original/);
  const latest=(await readFile(calls,"utf8")).trim().split("\n").map(JSON.parse).findLast(x=>x[0]==="browser");
- assert.equal(JSON.parse(latest[1]).profile,null);
+ assert.equal(JSON.parse(latest[1]).profile,"paseo-tern-compact");
+});
+test("browser mode migrates and focuses the old persistent pane without another split",async()=>{
+ const {saveProjectBinding,readProjectBinding}=await import("../plugin/server/bridge.mjs");
+ const url=env.PASEO_TERN_BASE+"/h/srv_demo/workspace/wks_original";
+ await saveProjectBinding({version:2,root:cwd,serverId,projectId:"prj_demo",workspaceId:"wks_original",url,launcherPath:launcher,anchorPane:1,surfacePane:88,window:"",tern:fakeTern,mode:"persistent"});
+ const data=JSON.parse(await readFile(fixture,"utf8"));
+ data[""].sessions[0].tabs[0].blocks.push({id:88,cwd:"",browser:url,live:false});
+ await writeFile(fixture,JSON.stringify(data));
+ const {stdout}=await run("--browser");
+ assert.match(stdout,/Focused existing Paseo project pane/);
+ const updated=await readProjectBinding(serverId,cwd);
+ assert.equal(updated.mode,"browser");
+ assert.equal(updated.browserProfile,"paseo-tern-compact");
+ assert.equal(updated.surfacePane,88);
 });
 test.after(()=>rm(root,{recursive:true,force:true}));

@@ -1,7 +1,7 @@
 schema = 1
 id = "paseo-tern-compact"
 name = "Paseo Compact Browser"
-version = "0.1.3"
+version = "0.1.4"
 description = "Hide the toolbar only for the dedicated Paseo persistent browser profile."
 window = "window.luau"
 styles = ["compact.css"]

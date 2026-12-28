@@ -33,7 +33,7 @@ printf '\nInstalled launcher. To enable agent tools, review source and run (afte
 
 # Native Tern style plugin for the opt-in persistent compact mode.
 if command -v tern >/dev/null && tern plugin install "$HERE/tern-compact" --force; then
-  printf '%s\n' 'Persistent compact mode installed: paseo-tern --persistent'
+  printf '%s\n' 'Persistent compact mode installed: paseo-tern --browser'
 else
   printf '%s\n' 'Could not install the optional Tern style plugin. Retry: tern plugin install ./tern-compact --force' >&2
 fi

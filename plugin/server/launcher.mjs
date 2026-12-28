@@ -9,11 +9,11 @@ import { fileURLToPath } from "node:url";
 import { command, parseCommand, canonical, inside, readBinding, readProjectBinding, saveProjectBinding, connectionFromInventory, tern, inventory } from "./bridge.mjs";
 
 const self=fileURLToPath(import.meta.url);
+const browserProfile="paseo-tern-compact";
 function usage() {
- console.log(`Usage: paseo-tern [--browser|--compact|--persistent|--bind-only] [--workspace ID|--new|--choose] [--home PATH] [--base URL] [--print-url]
+ console.log(`Usage: paseo-tern [--browser|--compact|--bind-only] [--workspace ID|--new|--choose] [--home PATH] [--base URL] [--print-url]
 --compact (default): native address-free TSP surface, idle preview lifecycle.
---browser: ordinary persistent Tern browser block, with standard toolbar.
---persistent: ordinary persistent browser block in the dedicated compact Paseo profile.
+--browser: persistent Tern browser block with Paseo-only compact styling.
 --bind-only: bind the originating Tern pane without opening a view.
 --workspace ID: open an explicit workspace.
 --new: create a fresh workspace in the current project folder.
@@ -44,9 +44,12 @@ function normalizeAddress(address) {
  try {return new URL("http://"+(isIP(address)===6?"["+address+"]":address)).hostname;}
  catch {return null;}
 }
-export function localPaseoUrl(value,{baseOnly=false,interfaces=networkInterfaces()}={}) {
+function localInterfaces() {
+ try{return networkInterfaces();}catch{return {};}
+}
+export function localPaseoUrl(value,{baseOnly=false,interfaces}={}) {
  const u=new URL(value);
- const localTail=isTailscaleAddress(u.hostname)&&Object.values(interfaces).flat()
+ const localTail=isTailscaleAddress(u.hostname)&&Object.values(interfaces??localInterfaces()).flat()
    .some(entry=>entry&&normalizeAddress(entry.address)===u.hostname);
  if(u.protocol!=="http:"||(!["localhost","127.0.0.1","[::1]"].includes(u.hostname)&&!localTail)||
     u.username||u.password||u.search||u.hash||(baseOnly&&u.pathname!=="/"))
@@ -54,7 +57,7 @@ export function localPaseoUrl(value,{baseOnly=false,interfaces=networkInterfaces
  return u;
 }
 // Prefer a configured, locally assigned Tailscale listener, then loopback.
-export function configuredPaseoBases(listen,{interfaces=networkInterfaces()}={}) {
+export function configuredPaseoBases(listen,{interfaces}={}) {
  if(listen===undefined||listen===null) return ["http://127.0.0.1:6767"];
  if(typeof listen!=="string") throw Error("Invalid daemon.listen in Paseo config");
  const candidates=[];
@@ -178,9 +181,8 @@ async function main(argv) {
  for(let i=0;i<argv.length;i++){
    const opt=argv[i];
    if(["-h","--help"].includes(opt)){usage();return;}
-   if(opt==="--browser") mode="browser";
+   if(opt==="--browser"||opt==="--persistent"||opt==="--persistent-compact") mode="browser";
    else if(opt==="--compact")mode="compact";
-   else if(opt==="--persistent"||opt==="--persistent-compact")mode="persistent";
    else if(opt==="--bind-only")mode="bind-only";
    else if(opt==="--print-url")print=true;
    else if(opt==="--new")createNew=true;
@@ -229,21 +231,25 @@ async function main(argv) {
    if(process.env.TERM_PROGRAM!=="tern"||!process.env.TERN_PANE||!Number.isSafeInteger(origin)||origin<0)throw Error("Run paseo-tern directly in a Tern shell pane");
    const binary=await executable(process.env.TERN_EXE||"tern");
    const socket=process.env.TERN_PANE_SOCKET||process.env.TERN_DAEMON_SOCKET;
-   b={version:2,root,serverId,projectId,launcherPath:self,anchorPane:origin,window:process.env.TERN_WINDOW_KEY||"",tern:binary,mode,...(socket&&path.isAbsolute(socket)?{socket}:{})};
+   b={version:2,root,serverId,projectId,launcherPath:self,anchorPane:origin,window:process.env.TERN_WINDOW_KEY||"",tern:binary,mode,...(mode==="browser"?{browserProfile}:{}),...(socket&&path.isAbsolute(socket)?{socket}:{})};
    inv=await inventory(b);
    const originEntry=inv.entries.find(e=>e.block.id===origin&&e.window===b.window);
    if(!originEntry)throw Error("Origin pane not found in Tern inspection");
    old=await readProjectBinding(serverId,root);
    // Migrate a verified old launcher pane without opening a duplicate.
    if(!old&&workspace)old=await readBinding(workspace.workspaceId);
-   const sameBinding=old?.root===root&&old?.mode===mode&&old?.serverId===serverId&&old?.tern===binary&&old?.socket===b.socket&&
+   // Migrate the previous --persistent alias without reopening its WebView.
+   // A pre-v0.1.3 shared-profile browser is not reused as a compact browser.
+   const sameMode=old?.mode===mode||(mode==="browser"&&old?.mode==="persistent");
+   const sameProfile=mode!=="browser"||old?.browserProfile===browserProfile||old?.mode==="persistent";
+   const sameBinding=old?.root===root&&sameMode&&sameProfile&&old?.serverId===serverId&&old?.tern===binary&&old?.socket===b.socket&&
      old?.surfacePane!==undefined&&(!old.projectId||old.projectId===projectId)&&old?.url&&new URL(old.url).origin===base;
    const defaultFocus=!explicit&&!choose&&!createNew;
    const desiredUrl=workspace?base+"/h/"+encodeURIComponent(serverId)+"/workspace/"+encodeURIComponent(workspace.workspaceId):null;
    if(mode!=="bind-only"&&sameBinding&&(defaultFocus||(!createNew&&old.url===desiredUrl))){
      const connection=connectionFromInventory(old,inv);
      if(connection.connected){
-       const upgraded={...old,version:2,root,serverId,projectId:projectId??old.projectId??null,window:connection.window,launcherPath:self};
+       const upgraded={...old,version:2,root,serverId,projectId:projectId??old.projectId??null,window:connection.window,launcherPath:self,mode,...(mode==="browser"?{browserProfile}:{})};
        await tern(upgraded,["focus",String(old.surfacePane)],{window:connection.window});
        await saveProjectBinding(upgraded);
        console.log("Focused existing Paseo project pane.");
@@ -271,7 +277,7 @@ async function main(argv) {
    if(Number.isSafeInteger(result.block))b.surfacePane=result.block;
    else throw Error("Tern returned no block ID; check the new pane before retrying");
  }else{
-   const result=await tern(b,["browser",JSON.stringify({op:"open",owner:b.anchorPane,url,how:"beside",profile:mode==="persistent"?"paseo-tern-compact":null})],{json:true,timeout:45000});
+   const result=await tern(b,["browser",JSON.stringify({op:"open",owner:b.anchorPane,url,how:"beside",profile:browserProfile})],{json:true,timeout:45000});
    const id=result.ok?.block??result.block;
    if(Number.isSafeInteger(id)) b.surfacePane=id;
    else throw Error("Tern returned no browser block ID; check the new pane before retrying");

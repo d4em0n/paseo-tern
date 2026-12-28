@@ -1,4 +1,4 @@
-/* Reserved profile used only by paseo-tern --persistent. Other browser
+/* Reserved profile used only by paseo-tern --browser. Other browser
    profiles keep their own navigation controls. */
 .kit-web:has(.kit-web-chip[title="Website data: paseo-tern-compact"]) > .kit-web-bar {
   display: none !important;

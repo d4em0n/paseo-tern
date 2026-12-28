@@ -1,9 +1,9 @@
-# Paseo–Tern Bridge v0.1.3
+# Paseo–Tern Bridge v0.1.4
 
 A local integration for Tern 1.0.4 and Paseo 0.22.4. No fork or system
 modifications required. Keeps your actual Paseo daemon and phone sessions.
 
-## Upgrade from v0.1.0–v0.1.2
+## Upgrade from v0.1.0–v0.1.3
 
 Close the old Paseo pane and wait for active agent turns to finish. Extract this archive, run `./upgrade.sh` from the extracted directory, then `paseo plugin reload paseo-tern-bridge`. The upgrade backs up the launcher and plugin source and preserves dependencies, agent sessions and existing bindings. No daemon restart is needed. Open `paseo-tern` once per project folder.
 
@@ -58,21 +58,18 @@ The launcher attaches the canonical project checkout folder to the local Paseo d
 
 Default: focus an existing connected project pane; otherwise reuse the last workspace launched through the bridge (or the sole matching workspace), or create a new local workspace in the project if no prior choice exists. The project ID is passed to creation when its registered folder matches. Use `--new` to explicitly create a workspace or `--choose` to show the numbered picker. `--workspace ID` overrides both. Closing the attached pane or Ctrl+C disconnects all workspaces in that project folder; re-run to reconnect. Other project attachments remain separate.
 
-**Three UI modes:**
+**Two UI modes:**
 
 - `paseo-tern --compact` (default): real Paseo UI inside an address-bar-free
   TSP WebView. Closing the surface leaves the daemon and agents alone.
   The WebView currently suspends after about 30 seconds unfocused and reloads
   when clicked. The initial deep link can redirect to the New workspace screen
   in a fresh private WebView; select your existing workspace in the sidebar.
-- `paseo-tern --browser`: standard live Tern browser split, with the address
-  bar, ordinary browser storage and without the TSP preview's idle rule.
-  Recommended for long-running streams with visible navigation. The launcher remembers its pane.
-- `paseo-tern --persistent`: an ordinary live browser block in a dedicated
+- `paseo-tern --browser`: a persistent ordinary browser block in the dedicated
   `paseo-tern-compact` website-data profile, with the toolbar hidden by the
   bundled Tern style plugin. This avoids the TSP preview's 30-second idle
   shutdown and preserves that profile's site data. Other browser profiles
-  keep their toolbars. Use Tern’s command palette **Toggle Paseo compact
+  keep their toolbars. Use Tern's command palette **Toggle Paseo compact
   toolbar** to reveal navigation, login controls, or the current address.
   If the optional Tern plugin installation was unavailable, install it with
   `tern plugin install ./tern-compact --force` from the repository and retry.
@@ -81,7 +78,7 @@ Default: focus an existing connected project pane; otherwise reuse the last work
 - `paseo-tern --print-url`: resolves or creates the workspace, but opens no
   pane and writes no binding.
 - `--home PATH` selects a custom Paseo home. Normally no endpoint flags are needed. `--base URL` or `PASEO_TERN_BASE` explicitly overrides auto-detection. Only loopback and locally assigned Tailscale literals are accepted.
-- If the embedded UI needs authentication, use the existing Paseo password normally; the bridge does not bypass auth. In compact mode the ephemeral browser can still require onboarding after suspension. The standard persistent `--browser` mode is the fallback. The launcher now prints the selected endpoint.
+- If the embedded UI needs authentication, use the existing Paseo password normally; the bridge does not bypass auth. In compact mode the ephemeral browser can still require onboarding after suspension. The persistent `--browser` mode is the fallback. The launcher now prints the selected endpoint.
 
 Optional zsh function, to use the desired `paseo tern` syntax:
 
@@ -133,7 +130,7 @@ expose arbitrary browser JS or arbitrary terminal input into existing panes.
 
 The TSP wrapper itself is not an ordinary browser block in the Tern CLI;
 browser tools address regular browser panes only. Keep Paseo as the agent
-orchestrator and the wrapper as a view. Use `--persistent` for the same compact appearance with a regular browser, or `--browser` for visible navigation.
+orchestrator and the wrapper as a view. Use `--browser` for the same compact appearance with a regular browser.
 
 ## What was verified
 

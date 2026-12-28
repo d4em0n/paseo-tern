@@ -10,7 +10,7 @@ DIR="$DEST/plugin"
 node --check "$HERE/plugin/server/launcher.mjs"
 node --check "$HERE/plugin/server/bridge.mjs"
 mkdir -p "$DEST/backups"
-BACKUP=$(mktemp -d "$DEST/backups/v0.1.3-upgrade.XXXXXX")
+BACKUP=$(mktemp -d "$DEST/backups/v0.1.4-upgrade.XXXXXX")
 mkdir "$BACKUP/server"
 FILES='server/launcher.mjs server/bridge.mjs index.server.ts package.json package-lock.json'
 for file in $FILES; do cp -p "$DIR/$file" "$BACKUP/$file"; done
@@ -31,7 +31,7 @@ printf 'Bridge upgraded. Backup: %s\nReload the plugin when idle: paseo plugin r
 
 # Native Tern style plugin for the opt-in persistent compact mode.
 if command -v tern >/dev/null && tern plugin install "$HERE/tern-compact" --force; then
-  printf '%s\n' 'Persistent compact mode installed: paseo-tern --persistent'
+  printf '%s\n' 'Persistent compact mode installed: paseo-tern --browser'
 else
   printf '%s\n' 'Could not install the optional Tern style plugin. Retry: tern plugin install ./tern-compact --force' >&2
 fi

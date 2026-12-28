@@ -1,5 +1,12 @@
 # Verification
 
+## v0.1.4 mode simplification and TSP keep-alive experiment
+
+- 35 Node.js tests and TypeScript checks pass, including migrating a v0.1.3 persistent pane into the new browser mode without reopening it. Both the old alias and the documented browser mode select the dedicated compact profile; the original TSP compact mode is unchanged.
+- Actual Tern 1.0.4 native TSP experiment: a test web page acknowledged a WebSocket heartbeat every second and dispatched a synthetic DOM focus event every four seconds. The connection nevertheless closed about 29 seconds after opening while the page lacked keyboard focus.
+- A second live run sent Tern developer-harness synthetic focus-on/focus-off reports every 12 seconds after focusing a neighboring terminal. The reports changed the selected pane from the neighboring terminal to the TSP pane, yet the connection still closed about 33 seconds after reopening. After the timeout, the harness reported that no matching live web view remained. No synthetic keep-alive was added to the production bridge.
+- Loopback endpoint validation now avoids unnecessary network-interface enumeration, and unavailable enumeration fails closed for Tailscale addresses. Verified the actual loopback TSP launch in the restricted test process.
+
 ## v0.1.3 persistent compact mode
 
 - 34 Node.js tests and TypeScript checks pass. The launcher uses the regular browser operation with a dedicated website-data profile, and the two other UI modes remain available.
