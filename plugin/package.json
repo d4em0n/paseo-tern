@@ -1,0 +1,23 @@
+{
+  "name": "paseo-tern-bridge",
+  "private": true,
+  "version": "0.1.2",
+  "files": [
+    "paseo-plugin.json",
+    "OVERVIEW.md",
+    "OVERVIEW.*.md",
+    "index.server.ts",
+    "index.server.tsx",
+    "server/"
+  ],
+  "scripts": {
+    "typecheck": "tsc --noEmit"
+  },
+  "devDependencies": {
+    "@getpaseo/plugin": "0.22.4",
+    "@types/node": "^20.9.0",
+    "typescript": "^5.9.3",
+    "zod": "^4.4.3"
+  },
+  "type": "module"
+}

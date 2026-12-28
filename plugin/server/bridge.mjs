@@ -1,0 +1,288 @@
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { readFile, writeFile, mkdir, rename, realpath, stat } from "node:fs/promises";
+import { homedir } from "node:os";
+import path from "node:path";
+import { randomUUID, createHash } from "node:crypto";
+const exec = promisify(execFile);
+const idOk = (id) => Number.isSafeInteger(id) && id >= 0;
+const widOk = (s) => typeof s === "string" && /^[A-Za-z0-9_-]{1,160}$/.test(s);
+const stateDir = () => process.env.PASEO_TERN_STATE_DIR || path.join(homedir(), ".local", "share", "paseo-tern", "bindings");
+const errorText = e => String(e?.stderr || e?.message || e).slice(-1500);
+export async function command(exe, args, opts = {}) {
+  try { return (await exec(exe,args,{timeout:20000,maxBuffer:1024*1024,encoding:"utf8",...opts})).stdout.trim(); }
+  catch (e) { throw Error(`${path.basename(exe)} ${args[0]}: ${errorText(e)}`); }
+}
+export async function parseCommand(exe,args,opts={}) {
+  const raw = await command(exe,args,opts);
+  let val; try { val=JSON.parse(raw); } catch { throw Error(`${args[0]} returned invalid JSON`); }
+  if (val?.error) throw Error(JSON.stringify(val.error));
+  return val;
+}
+export async function canonical(p) {
+  if (typeof p !== "string" || !path.isAbsolute(p)) return null;
+  try { return await realpath(p); } catch { return null; }
+}
+export function inside(root,p) {
+  if (!root || !p) return false;
+  const rel = path.relative(root,p);
+  return rel === "" || (!path.isAbsolute(rel) && rel !== ".." && !rel.startsWith(".." + path.sep));
+}
+export async function readBinding(workspaceId) {
+  if (!widOk(workspaceId)) return null;
+  let b; try { b=JSON.parse(await readFile(path.join(stateDir(),workspaceId+".json"),"utf8")); } catch(e) { if(e.code==="ENOENT") return null; throw e; }
+  if (b.version!==1 || b.workspaceId!==workspaceId || !path.isAbsolute(b.root||"") ||
+      !idOk(b.anchorPane) || typeof b.window!=="string" || !path.isAbsolute(b.tern||"") ||
+      (b.surfacePane!==undefined&&!idOk(b.surfacePane)) ||
+      (b.socket!==undefined&&!path.isAbsolute(b.socket))) throw Error("Invalid workspace binding; rebind in Tern");
+  return b;
+}
+export async function saveBinding(b) {
+  if (!widOk(b.workspaceId)) throw Error("Invalid workspace ID");
+  await mkdir(stateDir(),{recursive:true,mode:0o700});
+  const tmp=path.join(stateDir(),".binding-"+randomUUID());
+  await writeFile(tmp,JSON.stringify(b,null,2)+"\n",{mode:0o600,flag:"wx"});
+  await rename(tmp,path.join(stateDir(),b.workspaceId+".json"));
+}
+// Project attachment is keyed by the daemon and exact canonical checkout folder,
+// not a mutable display name or a particular conversation's workspace ID.
+function projectBindingFile(serverId,root) {
+ const key=createHash("sha256").update(JSON.stringify([serverId,root])).digest("hex");
+ return path.join(stateDir(),"projects",key+".json");
+}
+export async function readProjectBinding(serverId,root) {
+ if(!widOk(serverId)||!path.isAbsolute(root||""))return null;
+ let b;
+ try{b=JSON.parse(await readFile(projectBindingFile(serverId,root),"utf8"));}
+ catch(e){if(e.code==="ENOENT")return null;throw e;}
+ if(b.version!==2||b.serverId!==serverId||b.root!==root||!widOk(b.workspaceId)||
+   !idOk(b.anchorPane)||typeof b.window!=="string"||!path.isAbsolute(b.tern||"")||
+   (b.surfacePane!==undefined&&!idOk(b.surfacePane))||(b.socket!==undefined&&!path.isAbsolute(b.socket))||
+   (b.projectId!=null&&!widOk(b.projectId)))throw Error("Invalid project attachment; rebind in Tern");
+ return b;
+}
+export async function saveProjectBinding(b) {
+ if(b.version!==2||!widOk(b.serverId)||!widOk(b.workspaceId)||!path.isAbsolute(b.root||""))throw Error("Invalid project attachment");
+ const file=projectBindingFile(b.serverId,b.root);
+ await mkdir(path.dirname(file),{recursive:true,mode:0o700});
+ const tmp=file+"."+randomUUID()+".tmp";
+ await writeFile(tmp,JSON.stringify(b,null,2)+"\n",{mode:0o600,flag:"wx"});
+ await rename(tmp,file);
+}
+// Fetch membership from Paseo's trusted SDK, not model-supplied paths or IDs.
+// Existing v1 workspace bindings still work until the project is attached.
+export async function resolveAgentBinding(workspaceId,agentCwd,paseo) {
+ if(!widOk(workspaceId))return null;
+ const cwd=await canonical(agentCwd);
+ if(!cwd)return null;
+ let serverId;
+ if(paseo) {
+   const workspace=await paseo.workspaces.ref(workspaceId).refresh();
+   if(!workspace||workspace.id!==workspaceId||workspace.background||workspace.untrusted)return null;
+   const root=await canonical(workspace.workspaceDirectory);
+   if(!root||!inside(root,cwd))return null;
+   // Exact workspace directory match prevents nested or separate worktrees
+   // from inheriting the attachment or access to a different checkout.
+   const {self}=await paseo.hosts.list();
+   serverId=self.serverId;
+   const b=await readProjectBinding(serverId,root);
+   if(b) {
+     if(b.projectId!=null&&b.projectId!==workspace.projectId)return null;
+     return {...b,launchWorkspaceId:b.workspaceId,workspaceId};
+   }
+ }
+ const b=await readBinding(workspaceId);
+ return b&&(!serverId||!b.serverId||b.serverId===serverId)&&inside(await canonical(b.root),cwd)?b:null;
+}
+export function ternEnv(b) {
+  const env={...process.env};
+  delete env.TERN_PANE; delete env.TERN_PANE_SOCKET; delete env.TERN_WINDOW_KEY;
+  if(b.socket) env.TERN_DAEMON_SOCKET=b.socket;
+  return env;
+}
+export function ternArgs(b,args,window=b.window) {
+  const arr=[...args];
+  const sep=arr.indexOf("--");
+  arr.splice(sep<0?arr.length:sep,0,"--window",window);
+  return arr;
+}
+export async function tern(b,args,{window=b.window,json=false,timeout=20000,signal}={}) {
+  const opts={env:ternEnv(b),timeout,signal};
+  const argv=ternArgs(b,args,window);
+  return json ? parseCommand(b.tern,argv,opts) : command(b.tern,argv,opts);
+}
+export async function inventory(b, signal) {
+  const call=(w)=>tern(b,["inspect","--json"],{window:w,json:true,timeout:5000,signal});
+  // Try the original window first; if it disappeared, use the default only to discover windows.
+  let initial, first=b.window;
+  try { initial=await call(first); } catch(e) {
+    if(first==="") throw e;
+    first=""; initial=await call(first);
+  }
+  const keys=[first];
+  for (const client of initial.clients||[]) {
+    if (typeof client.window==="string" && !keys.includes(client.window) && keys.length<16)
+      keys.push(client.window);
+  }
+  const snapshots=[{window:first,data:initial}];
+  const unavailable=[];
+  const extra=await Promise.allSettled(keys.slice(1).map(async w=>({window:w,data:await call(w)})));
+  extra.forEach((r,i)=>{if(r.status==="fulfilled")snapshots.push(r.value);else unavailable.push(keys[i+1]);});
+  const blocks=[];
+  for(const {window,data} of snapshots) {
+    if(!Array.isArray(data.sessions)) throw Error("Unexpected Tern inspect schema");
+    for(const s of data.sessions) for(const tab of s.tabs||[]) {
+      for(const block of tab.blocks||[]) {
+        if(!idOk(block.id)) continue;
+        blocks.push({window,session:s.id,tab:tab.id,tabName:tab.name,block});
+      }
+    }
+  }
+  // A session may be replicated in several windows. Prefer the originating window.
+  const unique=new Map();
+  for(const entry of blocks) {
+    const k=String(entry.block.id);
+    if (!unique.has(k)||entry.window===b.window) unique.set(k,entry);
+  }
+  return {entries:[...unique.values()],unavailable};
+}
+export function kind(block) {
+  for (const k of ["browser","file","git","sqlite","notebook","board","canvas","screen","profile","procs","carly","workplane"]) {
+    if(block[k]!==undefined && block[k]!==false && block[k]!==null) return k;
+  }
+  return "terminal";
+}
+function safeUrl(value) {
+  try { const u = new URL(value); u.username="";u.password=""; u.search="";u.hash=""; return u.toString().slice(0,500); } catch { return undefined; }
+}
+function brief(e, root) {
+  const p=e.block, k=kind(p);
+  return {pane:p.id,window:e.window,session:e.session,tab:e.tab,tabName:e.tabName||undefined,
+    kind:k,title:String(p.title||"").slice(0,160),cwd:e.related?p.cwd:undefined,related:e.related,
+    browser:k==="browser"?safeUrl(p.browser):undefined,
+    file:k==="file"&&e.related?p.file:undefined,live:!!p.live,exited:p.exited??undefined,
+    hibernated:!!p.hibernated,program:k==="terminal"?path.basename(p.program||""):undefined,
+    ownedByBridge:p.id===root.surfacePane};
+}
+export function connectionFromInventory(b, inv) {
+  const base={workspaceId:b.workspaceId,mode:b.mode,...(b.version===2?{attachment:"project",projectFolder:b.root}: {})};
+  if(b.mode==="bind-only") return {...base,connected:false,status:"bound-only",reason:"Explicitly bound without a Paseo UI pane; Tern tools remain enabled by that choice."};
+  if(!idOk(b.surfacePane)) return {...base,connected:false,status:"disconnected",reason:"No Paseo view pane was recorded"};
+  const entry=inv.entries.find(e=>e.block.id===b.surfacePane);
+  if(!entry) return {...base,connected:false,status:inv.unavailable.length?"unknown":"disconnected",reason:inv.unavailable.length?"Some windows could not be inspected":"Paseo view pane was closed",pane:b.surfacePane};
+  const p=entry.block;
+  const details={...base,pane:p.id,window:entry.window};
+  if(b.mode==="compact"){
+    const launch=[p.command,...(p.args||[])].join(" ");
+    const owns=typeof b.url==="string"&&launch.includes("--surface-child")&&launch.includes(b.url)&&(!b.launcherPath||launch.includes(b.launcherPath));
+    if(p.live!==true||p.exited!=null||p.hibernated||!owns)
+      return {...details,connected:false,status:"disconnected",reason:"Paseo TSP program stopped, hibernated, or pane was reused"};
+    return {...details,connected:true,status:"connected",webviewLive:"unknown",reason:"Paseo TSP process is present; its WebView may suspend when unfocused"};
+  }
+  if(b.mode==="browser"){
+    try {
+      const expected=new URL(b.url), current=new URL(p.browser);
+      const match=current.pathname.match(/\/workspace\/([^/]+)/);
+      const hostRoute=current.pathname.match(/^\/h\/([^/]+)/);
+      const sameHost=current.origin===expected.origin&&(!hostRoute||decodeURIComponent(hostRoute[1])===(b.serverId||decodeURIComponent(expected.pathname.match(/^\/h\/([^/]+)/)?.[1]||"")));
+      const wrongWorkspace=b.version!==2&&match&&decodeURIComponent(match[1])!==b.workspaceId;
+      if(!sameHost||wrongWorkspace)
+        return {...details,connected:false,status:"disconnected",reason:"Browser navigated away from this Paseo attachment"};
+      return {...details,connected:true,status:"connected",webviewLive:"unknown",reason:"Paseo browser block is present"};
+    } catch {return {...details,connected:false,status:"disconnected",reason:"Paseo browser block no longer exists"};}
+  }
+  return {...details,connected:false,status:"unknown",reason:"Unsupported binding mode"};
+}
+export async function connectionStatus(workspaceId,agentCwd,signal,binding) {
+  const b=binding===undefined?await readBinding(workspaceId):binding;
+  if(!b)return {workspaceId,connected:false,status:"unbound",reason:"Project folder has not been attached with paseo-tern"};
+  if(!inside(await canonical(b.root),await canonical(agentCwd)))return {workspaceId,connected:false,status:"disconnected",reason:"Agent directory no longer matches the bound workspace"};
+  try{return connectionFromInventory(b,await inventory(b,signal));}
+  catch(e){return {workspaceId,mode:b.mode,connected:false,status:"unknown",reason:"Tern daemon not reachable or inspection failed: "+String(e.message).slice(0,300)};}
+}
+export async function scope(b,agentCwd,signal) {
+  const root=await canonical(b.root), cwd=await canonical(agentCwd);
+  if(!root||!inside(root,cwd)) throw Error("Agent directory no longer belongs to the bound workspace; rebind in Tern");
+  const inv=await inventory(b,signal);
+  const {entries,unavailable}=inv;
+  const connection=connectionFromInventory(b,inv);
+  for(const e of entries) e.related=inside(root,await canonical(e.block.cwd));
+  const anchor=[b.surfacePane,b.anchorPane].filter(idOk).map(id=>entries.find(e=>e.block.id===id&&(e.related||(id===b.surfacePane&&b.mode==="browser"&&connection.connected)))).find(Boolean)||null;
+  const neighbors=anchor?entries.filter(e=>e.tab===anchor.tab&&e.session===anchor.session&&e.window===anchor.window):[];
+  // Same-tab context can include non-project panes; metadata is visible, but unrelated
+  // terminals/files cannot be read or controlled. Browser blocks in that tab are user-visible.
+  const related=entries.filter(e=>e.related && !neighbors.includes(e));
+  const allowed=entries.filter(e=>e.related || (neighbors.includes(e)&&kind(e.block)==="browser"));
+  return {anchor,neighbors,related,allowed,unavailable,root,connection};
+}
+export function select(s,pane,window) {
+  if(!idOk(pane)) throw Error("Invalid pane ID");
+  const row=s.allowed.find(e=>e.block.id===pane&&(window===undefined||e.window===window));
+  if(!row) throw Error("Pane is not part of this bound Tern workspace");
+  return row;
+}
+function needAnchor(s) {
+  if(!s.anchor) throw Error("Original Tern pane is closed or no longer in this workspace; run paseo-tern again to bind");
+  return s.anchor;
+}
+export async function perform(workspaceId,agentCwd,op,input={},signal,binding) {
+  if(op==="connection")return connectionStatus(workspaceId,agentCwd,signal,binding);
+  const b=binding===undefined?await readBinding(workspaceId):binding;
+  if(!b) throw Error("Workspace has no Tern binding. Run paseo-tern in the project first.");
+  const s=await scope(b,agentCwd,signal);
+  if(!s.connection.connected&&s.connection.status!=="bound-only"){
+    if(op==="context")return {workspaceId,connection:s.connection,neighbors:[],related:[]};
+    throw Error("Paseo is not connected to the Tern view: "+s.connection.reason+". Open paseo-tern again to reconnect.");
+  }
+  if(op==="context") return {
+    workspaceId,root:s.root,mode:b.mode,connection:s.connection,anchor:s.anchor?brief(s.anchor,b):null,
+    neighbors:s.neighbors.slice(0,50).map(e=>brief(e,b)),
+    related:s.related.slice(0,50).map(e=>brief(e,b)),
+    omitted:Math.max(0,s.neighbors.length-50)+Math.max(0,s.related.length-50),
+    unavailableWindows:s.unavailable
+  };
+  if(op==="agents") {
+    const windows=[...new Set(s.allowed.filter(e=>e.related).map(e=>e.window))].slice(0,16);
+    const results=await Promise.allSettled(windows.map(async window=>{
+      const rows=await tern(b,["agents","--json"],{window,json:true,timeout:12000,signal});
+      if(!Array.isArray(rows))throw Error("Unexpected Tern agent listing");
+      return rows.filter(r=>s.allowed.some(e=>e.related&&e.window===window&&e.block.id===r.pane))
+        .map(r=>({pane:r.pane,window,state:r.state,model:typeof r.model==="string"?r.model.slice(0,120):null}));
+    }));
+    return {agents:results.flatMap(r=>r.status==="fulfilled"?r.value:[]),
+      unavailableWindows:windows.filter((_,i)=>results[i].status==="rejected")};
+  }
+  if(op==="read") {
+    const e=select(s,input.pane,input.window);
+    if(kind(e.block)!=="terminal" || !e.related) throw Error("Only workspace terminal panes may be captured");
+    const lines=Math.min(200,Math.max(1,input.lines??80));
+    const raw=await tern(b,["capture",String(e.block.id),...(input.scrollback?["--scrollback"]:[])],{window:e.window,signal});
+    return {pane:e.block.id,output:raw.split("\n").slice(-lines).join("\n").slice(-24000)};
+  }
+  if(op==="run") {
+    const a=needAnchor(s);
+    if(typeof input.command!=="string"||!input.command.trim()||input.command.length>16000) throw Error("Invalid command");
+    const cwd=await canonical(path.resolve(s.root,input.cwd||"."));
+    if(!inside(s.root,cwd)||(await stat(cwd)).isDirectory()===false) throw Error("Execution directory outside workspace");
+    // Never type into an existing user terminal. Create a new visible pane.
+    const result=await tern(b,["split",String(a.block.id),input.direction==="right"?"right":"down","--cwd",cwd,"--keep-open","--json","--","/bin/sh","-lc",input.command],{window:a.window,json:true,timeout:30000,signal});
+    return {created:result,window:a.window,message:"Command started in a new pane. Query tern_context or tern_read_pane for status; do not retry an uncertain launch."};
+  }
+  if(op==="browser_open") {
+    const a=needAnchor(s);
+    const url=new URL(input.url);
+    if(!["http:","https:"].includes(url.protocol)||url.username||url.password) throw Error("Only HTTP(S) URLs without credentials");
+    const res=await tern(b,["browser",JSON.stringify({op:"open",owner:a.block.id,url:url.href,how:input.direction==="down"?"below":"beside",profile:"paseo-agent"})],{window:a.window,json:true,timeout:45000,signal});
+    return {window:a.window,result:res.ok??res};
+  }
+  if(op==="browser_snapshot"||op==="browser_act") {
+    const e=select(s,input.pane,input.window);
+    if(kind(e.block)!=="browser") throw Error("Not a Tern browser block");
+    const request=op==="browser_snapshot"?{op:"snapshot",block:e.block.id,nodes:150,depth:8,mode:"outline"}:
+      {op:"act",block:e.block.id,action:input.action,ref:input.ref,...(input.text!==undefined?{text:input.text}:{}),...(input.keys!==undefined?{keys:input.keys}:{}),...(input.dy!==undefined?{dy:input.dy}:{})};
+    if(op==="browser_act"&&!["click","fill","press","select","check","uncheck","hover","scroll"].includes(request.action)) throw Error("Unsupported action");
+    const res=await tern(b,["browser",JSON.stringify(request)],{window:e.window,json:true,timeout:45000,signal});
+    return {pane:e.block.id,window:e.window,result:res.ok??res};
+  }
+  throw Error("Unknown Tern tool operation");
+}

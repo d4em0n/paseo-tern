@@ -1,0 +1,281 @@
+#!/usr/bin/env node
+import path from "node:path";
+import { homedir, networkInterfaces } from "node:os";
+import { isIP } from "node:net";
+import { createHash, randomUUID } from "node:crypto";
+import { createInterface } from "node:readline";
+import { realpath, readFile, access, stat, mkdir, writeFile, rename, rm } from "node:fs/promises";
+import { fileURLToPath } from "node:url";
+import { command, parseCommand, canonical, inside, readBinding, readProjectBinding, saveProjectBinding, connectionFromInventory, tern, inventory } from "./bridge.mjs";
+
+const self=fileURLToPath(import.meta.url);
+function usage() {
+ console.log(`Usage: paseo-tern [--browser|--compact|--bind-only] [--workspace ID|--new|--choose] [--home PATH] [--base URL] [--print-url]
+--compact (default): native address-free TSP surface, idle preview lifecycle.
+--browser: ordinary persistent Tern browser block, with standard toolbar.
+--bind-only: bind the originating Tern pane without opening a view.
+--workspace ID: open an explicit workspace.
+--new: create a fresh workspace in the current project folder.
+--choose: display the numbered workspace picker.
+--base URL: local Paseo HTTP origin (loopback or this machine’s Tailscale IP).
+            Overrides PASEO_TERN_BASE or the selected Paseo home’s daemon.listen.
+--print-url: resolve the workspace link without changing Tern layout.
+Default: focus the existing project pane, otherwise reuse the last selected workspace or create one.`);
+}
+async function executable(name) {
+ if(path.isAbsolute(name)) { await access(name); return name; }
+ for(const dir of (process.env.PATH||"").split(path.delimiter)) {
+   if(!dir) continue; const p=path.resolve(dir,name);
+   try { if((await stat(p)).isFile()) {await access(p,1);return p;} } catch {}
+ }
+ throw Error(`${name} is not installed or not on PATH`);
+}
+// Only a local daemon may own this bridge's workspace and Tern bindings.
+function isTailscaleAddress(host) {
+ const ip=host.replace(/^\[|\]$/g,"");
+ if(isIP(ip)===4) {
+   const [a,b]=ip.split(".").map(Number);
+   return a===100&&b>=64&&b<=127;
+ }
+ return isIP(ip)===6&&ip.toLowerCase().startsWith("fd7a:115c:a1e0:");
+}
+function normalizeAddress(address) {
+ try {return new URL("http://"+(isIP(address)===6?"["+address+"]":address)).hostname;}
+ catch {return null;}
+}
+export function localPaseoUrl(value,{baseOnly=false,interfaces=networkInterfaces()}={}) {
+ const u=new URL(value);
+ const localTail=isTailscaleAddress(u.hostname)&&Object.values(interfaces).flat()
+   .some(entry=>entry&&normalizeAddress(entry.address)===u.hostname);
+ if(u.protocol!=="http:"||(!["localhost","127.0.0.1","[::1]"].includes(u.hostname)&&!localTail)||
+    u.username||u.password||u.search||u.hash||(baseOnly&&u.pathname!=="/"))
+   throw Error("Use a localhost or locally assigned Tailscale HTTP "+(baseOnly?"base URL":"URL"));
+ return u;
+}
+// Prefer a configured, locally assigned Tailscale listener, then loopback.
+export function configuredPaseoBases(listen,{interfaces=networkInterfaces()}={}) {
+ if(listen===undefined||listen===null) return ["http://127.0.0.1:6767"];
+ if(typeof listen!=="string") throw Error("Invalid daemon.listen in Paseo config");
+ const candidates=[];
+ for(const endpoint of listen.split(",")) {
+   const match=endpoint.trim().match(/^(\[[0-9a-fA-F:]+\]|[a-zA-Z0-9.-]+):(\d{1,5})$/);
+   if(!match||Number(match[2])<1||Number(match[2])>65535) continue;
+   const host=match[1]==="0.0.0.0"?"127.0.0.1":match[1]==="[::]"?"[::1]":match[1];
+   try {
+     const url=localPaseoUrl(`http://${host}:${match[2]}`,{baseOnly:true,interfaces});
+     candidates.push(url.origin);
+   } catch {}
+ }
+ const unique=[...new Set(candidates)].sort((a,b)=>Number(isTailscaleAddress(new URL(b).hostname))-Number(isTailscaleAddress(new URL(a).hostname)));
+ if(unique.length===0) throw Error("No locally reachable HTTP address in daemon.listen; specify --base URL");
+ return unique;
+}
+async function readDaemonListen(home) {
+ try {return JSON.parse(await readFile(path.join(home,"config.json"),"utf8")).daemon?.listen;}
+ catch(e) {if(e.code==="ENOENT")return undefined;throw Error("Unable to read Paseo config.json: "+e.message);}
+}
+async function checkPaseoBase(base,serverId) {
+ const request=(route)=>fetch(base+route,{signal:AbortSignal.timeout(5000),redirect:"error"});
+ const health=await request("/api/health");
+ if(!health.ok||(await health.json()).status!=="ok") throw Error("Paseo daemon is not ready");
+ const html=await request("/");
+ if(!html.ok||!html.headers.get("content-type")?.includes("text/html")) throw Error("Enable Paseo's self-hosted web UI and restart its daemon when idle");
+ const status=await request("/api/status");
+ if(status.ok&&(await status.json()).serverId!==serverId) throw Error("Web UI and selected Paseo home refer to different daemons");
+ if(!status.ok&&![401,403].includes(status.status)) throw Error("Unable to verify local Paseo endpoint");
+ return {base,requiresAuth:!status.ok};
+}
+function deepestWorkspaces(rows,current) {
+ const candidates=rows.filter(r=>!r.background&&r.realCwd&&inside(r.realCwd,current))
+   .sort((a,b)=>b.realCwd.length-a.realCwd.length);
+ return candidates.length?candidates.filter(r=>r.realCwd===candidates[0].realCwd):[];
+}
+export function chooseWorkspace(rows,current,explicit) {
+ if(explicit) {
+   const row=rows.find(x=>x.workspaceId===explicit&&!x.background);
+   if(!row) throw Error("No active visible workspace with that ID");
+   if(!inside(row.realCwd,current)) throw Error("Selected workspace does not contain current directory");
+   return row;
+ }
+ const candidates=deepestWorkspaces(rows,current);
+ if(candidates.length>1)
+   throw Error("Multiple workspaces use this directory. Choose one with --workspace ID: "+candidates.map(x=>x.workspaceId).join(", "));
+ return candidates[0]||null;
+}
+function selectionFile(home,serverId,root) {
+ const key=createHash("sha256").update(JSON.stringify([home,serverId,root])).digest("hex");
+ const dir=path.join(process.env.PASEO_TERN_STATE_DIR||path.join(homedir(),".local","share","paseo-tern","bindings"),"selections");
+ return path.join(dir,key+".json");
+}
+async function lastSelection(home,serverId,root) {
+ try {return JSON.parse(await readFile(selectionFile(home,serverId,root),"utf8")).workspaceId;}
+ catch {return null;}
+}
+async function rememberSelection(home,serverId,workspace) {
+ const file=selectionFile(home,serverId,workspace.realCwd);
+ const tmp=file+"."+randomUUID()+".tmp";
+ try {
+   await mkdir(path.dirname(file),{recursive:true,mode:0o700});
+   await writeFile(tmp,JSON.stringify({workspaceId:workspace.workspaceId})+"\n",{mode:0o600,flag:"wx"});
+   await rename(tmp,file);
+ } catch(e) {console.error("paseo-tern: unable to remember workspace selection:",e.message);}
+ finally {await rm(tmp,{force:true}).catch(()=>{});}
+}
+function display(value,fallback="") {
+ return (typeof value==="string"?value.replace(/[\p{C}]/gu,"").trim().slice(0,100):"")||fallback;
+}
+export async function pickWorkspace(rows,current,explicit,{home,serverId,input=process.stdin,output=process.stderr,interactive=input.isTTY&&output.isTTY}={}) {
+ if(explicit) return chooseWorkspace(rows,current,explicit);
+ const candidates=deepestWorkspaces(rows,current);
+ if(candidates.length<=1) return candidates[0]||null;
+ if(!interactive) return chooseWorkspace(rows,current);
+ const last=await lastSelection(home,serverId,candidates[0].realCwd);
+ const defaultIndex=candidates.findIndex(r=>r.workspaceId===last);
+ output.write("\nPaseo workspaces for "+display(candidates[0].realCwd)+":\n");
+ candidates.forEach((row,i)=>output.write(
+   `  ${i+1}. ${display(row.name,display(row.workspaceId))} [${display(row.status,"unknown")}] — ${display(row.workspaceId)}${i===defaultIndex?" (last used)":""}\n`));
+ const rl=createInterface({input,output,terminal:!!input.isTTY&&!!output.isTTY});
+ rl.on("SIGINT",()=>rl.close());
+ try {
+   output.write(`Select workspace (1-${candidates.length}${defaultIndex>=0?`, Enter=${defaultIndex+1}`:""}, q=cancel): `);
+   for await(const raw of rl) {
+     const answer=raw.trim();
+     if(answer==="q"||answer==="quit") break;
+     if(!answer&&defaultIndex>=0) return candidates[defaultIndex];
+     if(/^[1-9]\d*$/.test(answer)&&Number(answer)<=candidates.length) return candidates[Number(answer)-1];
+     output.write("Invalid selection. Enter a listed number (or q): ");
+   }
+   throw Error("Workspace selection cancelled");
+ } finally {rl.close();}
+}
+export async function defaultWorkspace(rows,current,{home,serverId}={}) {
+ const candidates=deepestWorkspaces(rows,current);
+ if(!candidates.length)return null;
+ const last=await lastSelection(home,serverId,candidates[0].realCwd);
+ return candidates.find(row=>row.workspaceId===last)||(candidates.length===1?candidates[0]:null);
+}
+function deepestProject(projects,cwd) {
+ return projects.filter(p=>p.realPath&&inside(p.realPath,cwd))
+   .sort((a,b)=>b.realPath.length-a.realPath.length)[0]||null;
+}
+function surface(url) {
+ if(process.env.TERM_PROGRAM!=="tern"||!process.stdout.isTTY) throw Error("TSP must run inside a Tern pane");
+ localPaseoUrl(url);
+ const sid="paseo";
+ const send=(verb,body)=>process.stdout.write("\x1b_tsp;"+verb+";"+JSON.stringify(body)+"\x1b\\");
+ send("o",{id:sid,mode:"screen",title:"Paseo",font:"sans",role:"paseo.web",closable:true,listen:false});
+ send("s",{sf:sid,name:"chrome",css:".sf-web-cap { display:none !important; } .sf-web-box { border-radius:0px !important; }"});
+ send("f",{sf:sid,s:1,ops:[["add","main",sid,null,{id:"main",k:"col",c:[{id:"paseo-web",k:"web",p:{url,title:"Paseo",w:"100%",h:"88vh"}}]}]]});
+ process.stdout.write("\x1b]2;Paseo\x07");
+ const timer=setInterval(()=>{},3600000);
+ const stop=()=>{clearInterval(timer);send("x",{id:sid,keep:false});process.exitCode=0;};
+ process.on("SIGINT",stop);process.on("SIGTERM",stop);
+}
+async function main(argv) {
+ if(argv[0]==="--surface-child") {surface(argv[1]);return;}
+ let mode="compact",explicit,home=process.env.PASEO_HOME||path.join(homedir(),".paseo"),base=process.env.PASEO_TERN_BASE,print=false,createNew=false,choose=false;
+ for(let i=0;i<argv.length;i++){
+   const opt=argv[i];
+   if(["-h","--help"].includes(opt)){usage();return;}
+   if(opt==="--browser") mode="browser";
+   else if(opt==="--compact")mode="compact";
+   else if(opt==="--bind-only")mode="bind-only";
+   else if(opt==="--print-url")print=true;
+   else if(opt==="--new")createNew=true;
+   else if(opt==="--choose")choose=true;
+   else if(opt==="--workspace"&&argv[i+1])explicit=argv[++i];
+   else if(opt==="--home"&&argv[i+1])home=argv[++i];
+   else if(opt==="--base"&&argv[i+1])base=argv[++i].replace(/\/$/,"");
+   else throw Error("Unknown/incomplete argument "+opt);
+ }
+ if(Number(!!explicit)+Number(createNew)+Number(choose)>1)throw Error("Use only one of --workspace, --new, or --choose");
+ home=path.resolve(home.replace(/^~(?=\/|$)/,homedir()));
+ const cwd=await realpath(process.cwd());
+ const paseo=await executable(process.env.PASEO_EXE||"paseo");
+ const serverId=(await readFile(path.join(home,"server-id"),"utf8")).trim();
+ const candidates=base?[localPaseoUrl(base,{baseOnly:true}).origin]:configuredPaseoBases(await readDaemonListen(home));
+ let endpoint;
+ const errors=[];
+ for(const candidate of candidates) {
+   try {endpoint=await checkPaseoBase(candidate,serverId);break;}
+   catch(e) {errors.push(candidate+": "+e.message);}
+ }
+ if(!endpoint)throw Error("Cannot connect to Paseo: "+errors.join("; "));
+ base=endpoint.base;
+ if(!print)console.error("Paseo endpoint: "+base);
+ if(endpoint.requiresAuth&&!print) console.error("Paseo requires authentication: use your existing credentials in the WebView if prompted.");
+ const run=(args)=>parseCommand(paseo,["--home",home,...args]);
+ const rows=await run(["workspace","ls","--json"]);
+ if(!Array.isArray(rows))throw Error("Unexpected workspace listing");
+ for(const row of rows) row.realCwd=await canonical(row.cwd);
+ const projects=await run(["project","ls","--json"]);
+ if(!Array.isArray(projects))throw Error("Unexpected project listing");
+ for(const project of projects)project.realPath=await canonical(project.path);
+ const existing=deepestWorkspaces(rows,cwd);
+ const project=deepestProject(projects,cwd);
+ let root=existing[0]?.realCwd||project?.realPath||cwd;
+ let workspace=explicit?chooseWorkspace(rows,cwd,explicit):
+   createNew?null:choose?await pickWorkspace(rows,cwd,undefined,{home,serverId}):
+   await defaultWorkspace(rows,cwd,{home,serverId});
+ if(workspace)root=workspace.realCwd;
+ // A separate checkout is a different folder, even if its display name matches.
+ const exactProject=projects.find(p=>p.realPath===root);
+ const projectId=exactProject?.projectId??null;
+ let b,inv,old;
+ if(!print){
+   const origin=Number(process.env.TERN_PANE);
+   if(process.env.TERM_PROGRAM!=="tern"||!process.env.TERN_PANE||!Number.isSafeInteger(origin)||origin<0)throw Error("Run paseo-tern directly in a Tern shell pane");
+   const binary=await executable(process.env.TERN_EXE||"tern");
+   const socket=process.env.TERN_PANE_SOCKET||process.env.TERN_DAEMON_SOCKET;
+   b={version:2,root,serverId,projectId,launcherPath:self,anchorPane:origin,window:process.env.TERN_WINDOW_KEY||"",tern:binary,mode,...(socket&&path.isAbsolute(socket)?{socket}:{})};
+   inv=await inventory(b);
+   const originEntry=inv.entries.find(e=>e.block.id===origin&&e.window===b.window);
+   if(!originEntry)throw Error("Origin pane not found in Tern inspection");
+   old=await readProjectBinding(serverId,root);
+   // Migrate a verified old launcher pane without opening a duplicate.
+   if(!old&&workspace)old=await readBinding(workspace.workspaceId);
+   const sameBinding=old?.root===root&&old?.mode===mode&&old?.serverId===serverId&&old?.tern===binary&&old?.socket===b.socket&&
+     old?.surfacePane!==undefined&&(!old.projectId||old.projectId===projectId)&&old?.url&&new URL(old.url).origin===base;
+   const defaultFocus=!explicit&&!choose&&!createNew;
+   const desiredUrl=workspace?base+"/h/"+encodeURIComponent(serverId)+"/workspace/"+encodeURIComponent(workspace.workspaceId):null;
+   if(mode!=="bind-only"&&sameBinding&&(defaultFocus||(!createNew&&old.url===desiredUrl))){
+     const connection=connectionFromInventory(old,inv);
+     if(connection.connected){
+       const upgraded={...old,version:2,root,serverId,projectId:projectId??old.projectId??null,window:connection.window,launcherPath:self};
+       await tern(upgraded,["focus",String(old.surfacePane)],{window:connection.window});
+       await saveProjectBinding(upgraded);
+       console.log("Focused existing Paseo project pane.");
+       return;
+     }
+   }
+ }
+ if(!workspace){
+   workspace=await run(["workspace","create","--path",root,"--isolation","local",...(projectId?["--project",projectId]:[]),"--json"]);
+   workspace.realCwd=await canonical(workspace.cwd);
+   // The daemon must return the same checkout so binding never widens scope.
+   if(workspace.realCwd!==root)throw Error("Created workspace directory differs from requested project folder");
+ }
+ if(!root||!inside(root,cwd)||!workspace.workspaceId)throw Error("Invalid workspace result");
+ const url=base+"/h/"+encodeURIComponent(serverId)+"/workspace/"+encodeURIComponent(workspace.workspaceId);
+ if(print){console.log(url);return;}
+ b={...b,workspaceId:workspace.workspaceId,url};
+ if(mode==="bind-only"){
+   await saveProjectBinding(b);
+   await rememberSelection(home,serverId,workspace);
+   console.log("Attached project "+root+" to pane "+b.anchorPane);return;
+ }
+ if(mode==="compact"){
+   const result=await tern(b,["split",String(b.anchorPane),"right","--cwd",root,"--json","--",process.execPath,self,"--surface-child",url],{json:true,timeout:30000});
+   if(Number.isSafeInteger(result.block))b.surfacePane=result.block;
+   else throw Error("Tern returned no block ID; check the new pane before retrying");
+ }else{
+   const result=await tern(b,["browser",JSON.stringify({op:"open",owner:b.anchorPane,url,how:"beside",profile:null})],{json:true,timeout:45000});
+   const id=result.ok?.block??result.block;
+   if(Number.isSafeInteger(id)) b.surfacePane=id;
+   else throw Error("Tern returned no browser block ID; check the new pane before retrying");
+ }
+ await saveProjectBinding(b);
+ await rememberSelection(home,serverId,workspace);
+ console.log(`Attached project ${root} to Tern pane ${b.surfacePane} (${mode}); opened ${workspace.workspaceId}.`);
+}
+if(process.argv[1]&&path.resolve(process.argv[1])===path.resolve(self))main(process.argv.slice(2)).catch(e=>{console.error("paseo-tern:",e.message);process.exitCode=1;});
