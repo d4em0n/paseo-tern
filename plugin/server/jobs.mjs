@@ -25,7 +25,7 @@ function key(b) {
 }
 function minimalBinding(b) {
  return {version:b.version,workspaceId:b.launchWorkspaceId??b.workspaceId,serverId:b.serverId,projectId:b.projectId,
-   root:b.root,tern:b.tern,socket:b.socket,window:b.window};
+   root:b.root,tern:b.tern,socket:b.socket,window:b.window,mode:b.mode};
 }
 function bounded(raw,lines=maxLines) {
  const rows=raw.split("\n");
@@ -281,7 +281,7 @@ export function createJobManager({stateDir,inventory,tern,canonical,inside,kind,
      for(const records of groups.values()){
        const old=records[0].binding;
        try{
-         const b=old.version===2?await readProjectBinding(old.serverId,old.root):await readBinding(old.workspaceId);
+         const b=old.version===2?await readProjectBinding(old.serverId,old.root,old.mode==="tui"):await readBinding(old.workspaceId);
          if(!b||key(b)!==key(old))continue;
          const inv=await inventory(b);
          for(const j of records)await reconcile(b,j.id,inv).catch(()=>{});

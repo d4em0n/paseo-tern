@@ -18,7 +18,7 @@ async function run(op:string,input:Record<string,unknown>,ctx:AgentToolContext) 
   }
 }
 
-const connectionTool=defineAgentTool({name:"tern_connection_status",description:"Check whether this Paseo project folder has a live Tern UI pane. Reports disconnected after the pane closes or TSP process stops. Connected means the view is attached, not that its WebSocket is currently live.",input:z.object({}),execute:(i,c)=>run("connection",i,c)});
+const connectionTool=defineAgentTool({name:"tern_connection_status",description:"Check whether this Paseo project folder has a live Tern UI pane. Reports disconnected after the TUI exits, the pane closes or the WebUI stops. Connected means an attached view exists, not that its transport is healthy.",input:z.object({}),execute:(i,c)=>run("connection",i,c)});
 const tools = [
  connectionTool,
  defineAgentTool({name:"tern_agents",description:"List native Tern agent states and models in this project only. Does not retrieve agent transcripts or control other agents.",input:z.object({}),execute:(i,c)=>run("agents",i,c)}),

@@ -9,6 +9,12 @@ fs.appendFileSync(process.env.TEST_TERN_CALLS,JSON.stringify(args)+"\n");
 if(args[0]==="inspect"){
  if(!(window in fixtures)) {console.error("unknown window");process.exit(1);}
  console.log(JSON.stringify(fixtures[window]));
+} else if(args[0]==="process") {
+ const id=Number(args[1]),rows=fixtures[window]?.sessions.flatMap(s=>s.tabs.flatMap(t=>t.blocks))||[];
+ const p=rows.find(b=>b.id===id);
+ if(!p){console.error("pane not found");process.exit(1);}
+ if(p.processError){console.error("process unavailable");process.exit(2);}
+ console.log(JSON.stringify({pane:id,child:null,foreground:p.foreground??null}));
 } else if(args[0]==="agents") {
  console.log(JSON.stringify(window==="2"?[{pane:6,state:"working",model:"demo",last_message:"private"}]:[{pane:2,state:"idle",model:"demo"},{pane:3,state:"waiting_input",model:"secret"}]));
 } else if(args[0]==="capture") {

@@ -1,7 +1,46 @@
-# Paseo–Tern Bridge v0.1.8
+# Paseo–Tern Bridge v0.1.9
 
 A local integration for Tern 1.0.4 and Paseo 0.22.4. No fork or system
 modifications required. Keeps your actual Paseo daemon and phone sessions.
+
+## Terminal-first integration (Linux)
+
+If you already installed the bridge, upgrade from the Git checkout and reload
+when agents are idle:
+
+```sh
+./upgrade.sh
+paseo plugin reload paseo-tern-bridge
+```
+
+Then **just run `paseo-tui` in a Tern terminal in the exact Paseo project folder**.
+The daemon-side plugin uses `tern inspect --json` and `tern process <pane> --json`
+to find the real foreground process, verifies its Linux process identity and its
+local Paseo instance's `server-id`, and attaches the entire project. No WebUI,
+wrapper command, TUI patch, extra shell tool, or focus/keepalive trick is required.
+A remote Tern Windows viewer attached to the Linux daemon uses the same design.
+
+- All chats/workspaces in that exact checkout inherit the connection. Switching
+  chats does not rebind. Selecting another project in the TUI does not change the
+  attachment; start a TUI from that project's directory instead.
+- Multiple TUIs in the same folder keep one stable anchor; if it exits, a second
+  verified TUI can take over. Closing a pane or returning to the shell disconnects
+  on the next tool call. No panes are opened, focused, or closed by discovery.
+- Tern agent tools are installed when the agent session opens. If a session was
+  already open before the plugin was reloaded or before the TUI ran, reopen the
+  session after starting the TUI. Ask it for `tern_connection_status` and
+  `tern_context`. Connection confirms the foreground TUI; it is not proof that
+  the TUI transport is healthy.
+- Automatically detected attachments are stored separately from explicitly
+  created WebUI attachments; successful visible job cleanup remains unchanged.
+  The WebUI launcher remains supported. Disable automatic discovery with
+  `PASEO_TERN_AUTO_TUI=0` in the Paseo daemon environment.
+- Automatic detection currently supports Linux, Tern 1.0.7 process API, and a
+  local Paseo instance. Explicit `--host`, `--home`, custom `--bridge`, or a
+  `PASEO_HOST` environment override are not auto-bound. A local `PASEO_HOME` is
+  supported only when its `server-id` matches. On unsupported/unreadable process
+  metadata the bridge fails closed. No GUI-side plugin is needed for connection;
+  the optional separate Tern file-preview plugin remains independent.
 
 ## Upgrade from v0.1.0–v0.1.3
 

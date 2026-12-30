@@ -1,7 +1,7 @@
 import { createJobManager } from "./jobs.mjs";
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
-import { readFile, writeFile, mkdir, rename, realpath, stat } from "node:fs/promises";
+import { readFile, writeFile, mkdir, rename, realpath, stat, access } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { randomUUID, createHash } from "node:crypto";
@@ -47,24 +47,24 @@ export async function saveBinding(b) {
 }
 // Project attachment is keyed by the daemon and exact canonical checkout folder,
 // not a mutable display name or a particular conversation's workspace ID.
-function projectBindingFile(serverId,root) {
+function projectBindingFile(serverId,root,automatic=false) {
  const key=createHash("sha256").update(JSON.stringify([serverId,root])).digest("hex");
- return path.join(stateDir(),"projects",key+".json");
+ return path.join(stateDir(),automatic?"tui-projects":"projects",key+".json");
 }
-export async function readProjectBinding(serverId,root) {
+export async function readProjectBinding(serverId,root,automatic=false) {
  if(!widOk(serverId)||!path.isAbsolute(root||""))return null;
  let b;
- try{b=JSON.parse(await readFile(projectBindingFile(serverId,root),"utf8"));}
+ try{b=JSON.parse(await readFile(projectBindingFile(serverId,root,automatic),"utf8"));}
  catch(e){if(e.code==="ENOENT")return null;throw e;}
  if(b.version!==2||b.serverId!==serverId||b.root!==root||!widOk(b.workspaceId)||
    !idOk(b.anchorPane)||typeof b.window!=="string"||!path.isAbsolute(b.tern||"")||
    (b.surfacePane!==undefined&&!idOk(b.surfacePane))||(b.socket!==undefined&&!path.isAbsolute(b.socket))||
-   (b.projectId!=null&&!widOk(b.projectId)))throw Error("Invalid project attachment; rebind in Tern");
+   (b.projectId!=null&&!widOk(b.projectId))||(automatic&&(b.mode!=="tui"||!idOk(b.surfacePane)||!Number.isSafeInteger(b.tuiPid)||b.tuiPid<=0||b.surfacePane!==b.anchorPane)))throw Error("Invalid project attachment; rebind in Tern");
  return b;
 }
 export async function saveProjectBinding(b) {
  if(b.version!==2||!widOk(b.serverId)||!widOk(b.workspaceId)||!path.isAbsolute(b.root||""))throw Error("Invalid project attachment");
- const file=projectBindingFile(b.serverId,b.root);
+ const file=projectBindingFile(b.serverId,b.root,b.mode==="tui");
  await mkdir(path.dirname(file),{recursive:true,mode:0o700});
  const tmp=file+"."+randomUUID()+".tmp";
  await writeFile(tmp,JSON.stringify(b,null,2)+"\n",{mode:0o600,flag:"wx"});
@@ -87,10 +87,15 @@ export async function resolveAgentBinding(workspaceId,agentCwd,paseo) {
    const {self}=await paseo.hosts.list();
    serverId=self.serverId;
    const b=await readProjectBinding(serverId,root);
-   if(b) {
-     if(b.projectId!=null&&b.projectId!==workspace.projectId)return null;
-     return {...b,launchWorkspaceId:b.workspaceId,workspaceId};
-   }
+   if(b&&b.projectId!=null&&b.projectId!==workspace.projectId)return null;
+   const auto=process.env.PASEO_TERN_AUTO_TUI==="0"?null:await readProjectBinding(serverId,root,true);
+   if(auto&&auto.projectId!==workspace.projectId)return null;
+   // Prefer a verified terminal view; keep explicit WebUI attachments intact.
+   const detected=await discoverTui({serverId,root,projectId:workspace.projectId,workspaceId},auto,b);
+   if(detected)return {...detected,launchWorkspaceId:detected.workspaceId,workspaceId};
+   if(b)return {...b,launchWorkspaceId:b.workspaceId,workspaceId};
+   // Retain the last identity only for disconnected status and archived jobs.
+   if(auto)return {...auto,launchWorkspaceId:auto.workspaceId,workspaceId};
  }
  const b=await readBinding(workspaceId);
  return b&&(!serverId||!b.serverId||b.serverId===serverId)&&inside(await canonical(b.root),cwd)?b:null;
@@ -156,6 +161,95 @@ export async function inventory(b, signal) {
   }
   return {entries:[...unique.values()],unavailable};
 }
+// `inspect.program` is commonly the login shell, not its active job.
+// The authoritative process API returns the actual PTY foreground process.
+// Never infer attachment from title, history, or a substring in a command.
+async function tuiForeground(b,entry,signal) {
+ const p=entry.block;
+ if(kind(p)!=="terminal"||p.live!==true||p.exited!=null||p.hibernated||entry.tab==null||await canonical(p.cwd)!==b.root)return null;
+ const info=await tern(b,["process",String(p.id),"--json"],{window:entry.window,json:true,timeout:2000,signal});
+ const front=info?.foreground;
+ if(info?.pane!==p.id||!front||!Number.isSafeInteger(front.pid)||front.pid<=0||
+    !Array.isArray(front.argv)||path.basename(front.argv[0]||"")!=="paseo-tui"||
+    front.name!=="paseo-tui")return null;
+ // Only the default local Paseo instance is supported. Do not attach a TUI
+ // explicitly targeting a different daemon/home or a replacement bridge.
+ if(front.argv.slice(1).some(a=>typeof a!=="string"||/^-{1,2}(?:host|home|bridge)(?:=|$)/.test(a)))return null;
+ const cwd=await canonical(front.cwd);
+ if(cwd!==b.root||!await sameLocalDaemon(b,front.pid))return null;
+ return front.pid;
+}
+// A TUI can target another daemon through environment variables even with
+// no arguments. On Linux verify the actual process's instance, without
+// retaining/returning its arguments, environment or endpoint credentials.
+// Unsupported OSes fail closed rather than guessing remote identity.
+async function sameLocalDaemon(b,pid) {
+ if(process.platform!=="linux")return false;
+ try{
+   const proc=`/proc/${pid}`;
+   const exe=await realpath(proc+"/exe");
+   if(path.basename(exe)!=="paseo-tui"||await canonical(proc+"/cwd")!==b.root)return false;
+   const env=await readFile(proc+"/environ","utf8");
+   const get=name=>env.split("\0").find(v=>v.startsWith(name+"="))?.slice(name.length+1);
+   if(get("PASEO_HOST"))return false;
+   const userHome=get("HOME")||homedir();
+   const configured=get("PASEO_HOME")||path.join(userHome,".paseo");
+   const home=path.resolve(b.root,configured.replace(/^~(?=\/|$)/,userHome));
+   // Same persisted identity used by the official local Paseo CLI.
+   const id=(await readFile(path.join(home,"server-id"),"utf8")).trim();
+   return id===b.serverId&&await realpath(proc+"/exe")===exe&&await canonical(proc+"/cwd")===b.root;
+ }catch{return false;}
+}
+async function autoTernExecutable(previous,manual) {
+ if(process.env.PASEO_TERN_AUTO_TUI==="0"||process.platform!=="linux")return null;
+ const override=process.env.PASEO_TERN_EXECUTABLE;
+ const candidates=override?(path.isAbsolute(override)?[override]:[]):[previous?.tern,manual?.tern,...(process.env.PATH||"").split(path.delimiter)
+    .filter(dir=>path.isAbsolute(dir)).map(dir=>path.join(dir,"tern")),path.join(homedir(),".local/bin/tern"),"/usr/local/bin/tern"].filter(value=>typeof value==="string"&&path.isAbsolute(value));
+ for(const candidate of candidates){try{if((await stat(candidate)).isFile()){await access(candidate,1);return candidate;}}catch{}}
+ return null;
+}
+// Lazy inspection on agent open and every tool invocation, no background
+// capture, injected commands, process manipulation, or TUI modifications.
+async function discoverTui(identity,previous,manual) {
+ if(!widOk(identity.serverId)||!widOk(identity.projectId)||!widOk(identity.workspaceId))return null;
+ const exe=await autoTernExecutable(previous,manual);if(!exe)return null;
+ const socket=process.env.TERN_DAEMON_SOCKET||previous?.socket||manual?.socket;
+ const base={version:2,...identity,tern:exe,window:"",mode:"tui",...(socket&&path.isAbsolute(socket)?{socket}:{})};
+ try{
+   const signal=AbortSignal.timeout(7000);
+   const inv=await inventory(base,signal);
+   const rows=[];
+   for(const e of inv.entries){
+     if(kind(e.block)==="terminal"&&e.block.live===true&&e.block.exited==null&&!e.block.hibernated&&e.tab!=null&&
+        await canonical(e.block.cwd)===identity.root)rows.push(e);
+   }
+   // Stable existing attachment first, then pane ID. Do not jump between
+   // multiple TUI views when focus changes or create additional panes.
+   rows.sort((a,c)=>Number(c.block.id===previous?.surfacePane)-Number(a.block.id===previous?.surfacePane)||a.block.id-c.block.id);
+   for(const e of rows.slice(0,24)){
+     signal.throwIfAborted();
+     let pid;try{pid=await tuiForeground(base,e,signal);}catch{continue;}
+     if(!pid)continue;
+     const b={...base,workspaceId:previous?.workspaceId??identity.workspaceId,window:e.window,anchorPane:e.block.id,surfacePane:e.block.id,tuiPid:pid};
+     if(!previous||previous.surfacePane!==b.surfacePane||previous.tuiPid!==pid||previous.window!==b.window||previous.tern!==b.tern||previous.socket!==b.socket)
+       await saveProjectBinding(b);
+     return b;
+   }
+ }catch{} // No reachable daemon/inspection means no new connection.
+ return null;
+}
+async function connectionForInventory(b,inv,signal) {
+ if(b.mode!=="tui")return connectionFromInventory(b,inv);
+ if(process.env.PASEO_TERN_AUTO_TUI==="0")return {workspaceId:b.workspaceId,mode:b.mode,connected:false,status:"disconnected",reason:"Automatic TUI discovery is disabled"};
+ const base={workspaceId:b.workspaceId,mode:b.mode,attachment:"project",projectFolder:b.root,pane:b.surfacePane};
+ const e=inv.entries.find(row=>row.block.id===b.surfacePane);
+ if(!e)return {...base,connected:false,status:inv.unavailable.length?"unknown":"disconnected",reason:"Paseo TUI pane is no longer visible"};
+ try{
+   const pid=await tuiForeground(b,e,signal);
+   if(pid&&pid===b.tuiPid)return {...base,window:e.window,connected:true,status:"connected",reason:"Paseo TUI is the live foreground program in this project",transport:"unverified"};
+   return {...base,connected:false,status:"disconnected",reason:"Paseo TUI stopped, changed directory, or the pane was reused"};
+ }catch{return {...base,connected:false,status:"unknown",reason:"Unable to verify TUI foreground process"};}
+}
 export function kind(block) {
   for (const k of ["browser","file","git","sqlite","notebook","board","canvas","screen","profile","procs","carly","workplane"]) {
     if(block[k]!==undefined && block[k]!==false && block[k]!==null) return k;
@@ -176,6 +270,7 @@ function brief(e, root) {
 }
 export function connectionFromInventory(b, inv) {
   const base={workspaceId:b.workspaceId,mode:b.mode,...(b.version===2?{attachment:"project",projectFolder:b.root}: {})};
+  if(b.mode==="tui") return {...base,connected:false,status:"unknown",reason:"TUI foreground process needs verification"};
   if(b.mode==="bind-only") return {...base,connected:false,status:"bound-only",reason:"Explicitly bound without a Paseo UI pane; Tern tools remain enabled by that choice."};
   if(!idOk(b.surfacePane)) return {...base,connected:false,status:"disconnected",reason:"No Paseo view pane was recorded"};
   const entry=inv.entries.find(e=>e.block.id===b.surfacePane);
@@ -205,9 +300,9 @@ export function connectionFromInventory(b, inv) {
 }
 export async function connectionStatus(workspaceId,agentCwd,signal,binding) {
   const b=binding===undefined?await readBinding(workspaceId):binding;
-  if(!b)return {workspaceId,connected:false,status:"unbound",reason:"Project folder has not been attached with paseo-tern"};
+  if(!b)return {workspaceId,connected:false,status:"unbound",reason:"Run paseo-tui in a Tern pane in this project folder, or attach the WebUI with paseo-tern"};
   if(!inside(await canonical(b.root),await canonical(agentCwd)))return {workspaceId,connected:false,status:"disconnected",reason:"Agent directory no longer matches the bound workspace"};
-  try{return connectionFromInventory(b,await inventory(b,signal));}
+  try{return await connectionForInventory(b,await inventory(b,signal),signal);}
   catch(e){return {workspaceId,mode:b.mode,connected:false,status:"unknown",reason:"Tern daemon not reachable or inspection failed: "+String(e.message).slice(0,300)};}
 }
 export async function scope(b,agentCwd,signal) {
@@ -215,7 +310,7 @@ export async function scope(b,agentCwd,signal) {
   if(!root||!inside(root,cwd)) throw Error("Agent directory no longer belongs to the bound workspace; rebind in Tern");
   const inv=await inventory(b,signal);
   const {entries,unavailable}=inv;
-  const connection=connectionFromInventory(b,inv);
+  const connection=await connectionForInventory(b,inv,signal);
   for(const e of entries) e.related=inside(root,await canonical(e.block.cwd));
   const anchor=[b.surfacePane,b.anchorPane].filter(idOk).map(id=>entries.find(e=>e.block.id===id&&(e.related||(id===b.surfacePane&&(b.mode==="browser"||b.mode==="persistent")&&connection.connected)))).find(Boolean)||null;
   const neighbors=anchor&&anchor.tab!=null?entries.filter(e=>e.tab===anchor.tab&&e.session===anchor.session&&e.window===anchor.window):[];
@@ -232,7 +327,7 @@ export function select(s,pane,window) {
   return row;
 }
 function needAnchor(s) {
-  if(!s.anchor) throw Error("Original Tern pane is closed or no longer in this workspace; run paseo-tern again to bind");
+  if(!s.anchor) throw Error("Original Tern pane is closed or no longer in this workspace; run paseo-tui or paseo-tern again to bind");
   return s.anchor;
 }
 const jobs=createJobManager({stateDir,inventory,tern,canonical,inside,kind,readProjectBinding,readBinding});
@@ -256,7 +351,7 @@ async function withLayout(b,agentCwd,signal,fn) {
 export async function perform(workspaceId,agentCwd,op,input={},signal,binding) {
   if(op==="connection")return connectionStatus(workspaceId,agentCwd,signal,binding);
   const b=binding===undefined?await readBinding(workspaceId):binding;
-  if(!b) throw Error("Workspace has no Tern binding. Run paseo-tern in the project first.");
+  if(!b) throw Error("Workspace has no Tern binding. Run paseo-tui inside Tern in the project folder first.");
   // Archived results remain readable even after the UI pane disconnects.
   // Still require the trusted workspace binding and its exact canonical root.
   if(op==="wait"||(op==="read"&&input.jobId!==undefined)){
@@ -268,7 +363,7 @@ export async function perform(workspaceId,agentCwd,op,input={},signal,binding) {
   const s=await scope(b,agentCwd,signal);
   if(!s.connection.connected&&s.connection.status!=="bound-only"){
     if(op==="context")return {workspaceId,connection:s.connection,neighbors:[],related:[],jobs:await jobs.list(b)};
-    throw Error("Paseo is not connected to the Tern view: "+s.connection.reason+". Open paseo-tern again to reconnect.");
+    throw Error("Paseo is not connected to the Tern view: "+s.connection.reason+". Run paseo-tui or paseo-tern in this project again to reconnect.");
   }
   if(op==="context") return {
     workspaceId,root:s.root,mode:b.mode,connection:s.connection,anchor:s.anchor?brief(s.anchor,b):null,

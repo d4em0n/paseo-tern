@@ -78,3 +78,10 @@ node --test tests/*.test.mjs
 ```
 
 Node.js 22+ is required. The PTY integration test uses util-linux `script`.
+
+## v0.1.9 automatic TUI attachment
+
+- Reviewed the Tern v1.0.7 release source: `inspect` reports the initial program; `process BLOCK --json` reports the foreground PID, argv, name and cwd.
+- Linux tests exercise the real `/proc` process identity and local `server-id` checks with disposable processes; Tern JSON responses are fixtures. Cases: false positives, remote/custom target rejection, different project/daemon, new chats, stable multiple panes, process exit and PID changes, job archive/cleanup, disable and preservation of explicit WebUI bindings.
+- Typecheck passed; all 57 Node tests passed (including six automatic TUI lifecycle scenarios and the real Paseo SDK hook). The isolated upgrade fixture verified backup, replacement, and preservation of generated WebUI styles.
+- Native Tern 1.0.7 release binary downloaded and checksum matched. Starting a disposable Tern daemon is blocked by the cloud environment's `AF_UNIX` socket restriction (also confirmed with an isolated socket probe). Actual Windows viewer/Linux daemon acceptance remains to be performed. No user machine or live service was changed.
